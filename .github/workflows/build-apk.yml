@@ -1,0 +1,1073 @@
+name: Build Vivo Y16 Teardrop Island APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+
+      - name: Create Ultra-Lite Vivo Y16 Android 12 Project
+        run: |
+          mkdir -p app/src/main/java/com/y16/teardropisland
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+
+          cat << 'EOF_SETTINGS' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Y16TeardropIsland"
+          include(":app")
+          EOF_SETTINGS
+
+          cat << 'EOF_ROOT_GRADLE' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_ROOT_GRADLE
+
+          cat << 'EOF_PROPS' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=false
+          kotlin.code.style=official
+          EOF_PROPS
+
+          cat << 'EOF_APP_GRADLE' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.y16.teardropisland"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.y16.teardropisland"
+                  minSdk = 30
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0-y16-lite"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      isShrinkResources = true
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              // Pure Android Framework SDK — zero bloat for Vivo Y16!
+          }
+          EOF_APP_GRADLE
+
+          cat << 'EOF_STRINGS' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Y16 Teardrop Island</string>
+              <string name="service_desc">Ultra-Lite Teardrop Dynamic Island for Vivo Y16 (0% idle CPU).</string>
+          </resources>
+          EOF_STRINGS
+
+          cat << 'EOF_ICON' > app/src/main/res/drawable/ic_island.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp"
+              android:height="48dp"
+              android:viewportWidth="48"
+              android:viewportHeight="48">
+              <path android:fillColor="#090B12" android:pathData="M0,0h48v48h-48z" />
+              <path android:fillColor="#4F46E5" android:pathData="M8,16C8,12.69 10.69,10 14,10L34,10C37.31,10 40,12.69 40,16L40,26C40,29.31 37.31,32 34,32L14,32C10.69,32 8,29.31 8,26Z" />
+              <path android:fillColor="#000000" android:pathData="M24,17m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+              <path android:fillColor="#34D399" android:pathData="M14,21m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
+              <path android:fillColor="#38BDF8" android:pathData="M34,21m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
+          </vector>
+          EOF_ICON
+
+          cat << 'EOF_A11Y' > app/src/main/res/xml/accessibility_lite_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeNotificationStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canRetrieveWindowContent="false"
+              android:description="@string/service_desc"
+              android:notificationTimeout="250" />
+          EOF_A11Y
+
+          cat << 'EOF_MANIFEST' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:icon="@drawable/ic_island"
+                  android:label="@string/app_name"
+                  android:largeHeap="false"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".TeardropIslandService"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_lite_config" />
+                  </service>
+
+                  <service
+                      android:name=".IslandDataBridge"
+                      android:exported="false"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+
+              </application>
+          </manifest>
+          EOF_MANIFEST
+
+          cat << 'EOF_BUS' > app/src/main/java/com/y16/teardropisland/IslandBus.kt
+          package com.y16.teardropisland
+
+          import android.content.Context
+
+          data class IslandEvent(
+              val left: String,
+              val right: String,
+              val accent: Int,
+              val autoHideMs: Long = 0L,
+              val clickCopyText: String? = null,
+              val expandedSub: String = ""
+          )
+
+          object IslandBus {
+              var onEvent: ((IslandEvent) -> Unit)? = null
+              var onDismiss: (() -> Unit)? = null
+              var onConfigChanged: (() -> Unit)? = null
+
+              fun dispatch(event: IslandEvent) {
+                  onEvent?.invoke(event)
+              }
+
+              fun dismiss() {
+                  onDismiss?.invoke()
+              }
+          }
+
+          object IslandPrefs {
+              private const val PREF_NAME = "y16_island_prefs"
+
+              fun getIdleWidthDp(ctx: Context): Int =
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getInt("idle_w", 76)
+
+              fun setIdleWidthDp(ctx: Context, value: Int) {
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .edit().putInt("idle_w", value).apply()
+                  IslandBus.onConfigChanged?.invoke()
+              }
+
+              fun getLongPressAction(ctx: Context): String =
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .getString("lp_action", "torch") ?: "torch"
+
+              fun setLongPressAction(ctx: Context, action: String) {
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .edit().putString("lp_action", action).apply()
+              }
+
+              fun isAutoHideLandscape(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .getBoolean("auto_hide_land", true)
+
+              fun setAutoHideLandscape(ctx: Context, enabled: Boolean) {
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .edit().putBoolean("auto_hide_land", enabled).apply()
+                  IslandBus.onConfigChanged?.invoke()
+              }
+          }
+          EOF_BUS
+
+          cat << 'EOF_SERVICE' > app/src/main/java/com/y16/teardropisland/TeardropIslandService.kt
+          package com.y16.teardropisland
+
+          import android.accessibilityservice.AccessibilityService
+          import android.animation.Animator
+          import android.animation.AnimatorListenerAdapter
+          import android.animation.ValueAnimator
+          import android.content.*
+          import android.content.res.Configuration
+          import android.graphics.*
+          import android.hardware.camera2.CameraManager
+          import android.os.BatteryManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.*
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.animation.DecelerateInterpolator
+          import android.widget.Toast
+
+          class TeardropIslandService : AccessibilityService() {
+
+              private lateinit var wm: WindowManager
+              private lateinit var lp: WindowManager.LayoutParams
+              private lateinit var islandView: LiteTeardropView
+              private val mainHandler = Handler(Looper.getMainLooper())
+
+              private var isScreenOn = true
+              private var hasActiveEvent = false
+              private var torchOn = false
+              private var currentEvent: IslandEvent? = null
+
+              private val hideRunnable = Runnable {
+                  dismissToSleep()
+              }
+
+              private val systemReceiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context, intent: Intent) {
+                      when (intent.action) {
+                          Intent.ACTION_SCREEN_OFF -> {
+                              isScreenOn = false
+                              islandView.pauseAndSleep()
+                              setWindowVisible(false)
+                          }
+                          Intent.ACTION_SCREEN_ON -> {
+                              isScreenOn = true
+                              if (hasActiveEvent && !shouldHideForLandscape()) {
+                                  setWindowVisible(true)
+                              }
+                          }
+                          Intent.ACTION_POWER_CONNECTED -> {
+                              val pct = readBatteryPct()
+                              showEvent(
+                                  IslandEvent(
+                                      left = "⚡ 18W",
+                                      right = "$pct%",
+                                      accent = 0xFF34D399.toInt(),
+                                      autoHideMs = 4500L,
+                                      expandedSub = "Vivo FlashCharge Active • $pct% battery"
+                                  )
+                              )
+                          }
+                          Intent.ACTION_POWER_DISCONNECTED -> {
+                              if (currentEvent?.left?.startsWith("⚡") == true) {
+                                  dismissToSleep()
+                              }
+                          }
+                      }
+                  }
+              }
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  islandView = LiteTeardropView(
+                      context = this,
+                      onTap = { handleTap() },
+                      onSwipeUp = { dismissToSleep() },
+                      onLongPress = { performLongPressUtility() }
+                  )
+
+                  lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          layoutInDisplayCutoutMode =
+                              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                      }
+                  }
+
+                  islandView.visibility = View.GONE
+                  wm.addView(islandView, lp)
+
+                  IslandBus.onEvent = { ev -> mainHandler.post { showEvent(ev) } }
+                  IslandBus.onDismiss = { mainHandler.post { dismissToSleep() } }
+                  IslandBus.onConfigChanged = {
+                      mainHandler.post {
+                          islandView.reloadCalibration()
+                          if (shouldHideForLandscape()) setWindowVisible(false)
+                      }
+                  }
+
+                  val filter = IntentFilter().apply {
+                      addAction(Intent.ACTION_SCREEN_OFF)
+                      addAction(Intent.ACTION_SCREEN_ON)
+                      addAction(Intent.ACTION_POWER_CONNECTED)
+                      addAction(Intent.ACTION_POWER_DISCONNECTED)
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED)
+                  } else {
+                      @Suppress("UnspecifiedRegisterReceiverFlag")
+                      registerReceiver(systemReceiver, filter)
+                  }
+              }
+
+              private fun shouldHideForLandscape(): Boolean {
+                  return IslandPrefs.isAutoHideLandscape(this) &&
+                      resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+              }
+
+              override fun onConfigurationChanged(newConfig: Configuration) {
+                  super.onConfigurationChanged(newConfig)
+                  if (IslandPrefs.isAutoHideLandscape(this) &&
+                      newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+                  ) {
+                      setWindowVisible(false)
+                  } else if (hasActiveEvent && isScreenOn) {
+                      setWindowVisible(true)
+                  }
+              }
+
+              private fun showEvent(event: IslandEvent) {
+                  if (!isScreenOn || shouldHideForLandscape()) return
+                  currentEvent = event
+                  hasActiveEvent = true
+                  mainHandler.removeCallbacks(hideRunnable)
+                  setWindowVisible(true)
+                  islandView.showCompact(event)
+                  if (event.autoHideMs > 0L) {
+                      mainHandler.postDelayed(hideRunnable, event.autoHideMs)
+                  }
+              }
+
+              private fun handleTap() {
+                  val ev = currentEvent ?: return
+                  if (!ev.clickCopyText.isNullOrEmpty()) {
+                      val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                      cb.setPrimaryClip(ClipData.newPlainText("OTP", ev.clickCopyText))
+                      Toast.makeText(this, "OTP ${ev.clickCopyText} copied!", Toast.LENGTH_SHORT).show()
+                      dismissToSleep()
+                      return
+                  }
+                  mainHandler.removeCallbacks(hideRunnable)
+                  islandView.toggleExpanded()
+              }
+
+              private fun performLongPressUtility() {
+                  when (IslandPrefs.getLongPressAction(this)) {
+                      "torch" -> {
+                          try {
+                              val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                              val rearId = cm.cameraIdList.firstOrNull() ?: return
+                              torchOn = !torchOn
+                              cm.setTorchMode(rearId, torchOn)
+                              Toast.makeText(
+                                  this,
+                                  if (torchOn) "Flashlight ON" else "Flashlight OFF",
+                                  Toast.LENGTH_SHORT
+                              ).show()
+                          } catch (_: Exception) {}
+                      }
+                      "screenshot" -> {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                              performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                          }
+                      }
+                      "lock" -> {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                              performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                          }
+                      }
+                  }
+              }
+
+              private fun dismissToSleep() {
+                  mainHandler.removeCallbacks(hideRunnable)
+                  hasActiveEvent = false
+                  currentEvent = null
+                  islandView.collapseToIdle {
+                      setWindowVisible(false)
+                  }
+              }
+
+              private fun setWindowVisible(visible: Boolean) {
+                  val targetVis = if (visible) View.VISIBLE else View.GONE
+                  if (islandView.visibility != targetVis) {
+                      islandView.visibility = targetVis
+                  }
+                  val desiredFlags = if (visible) {
+                      lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                  } else {
+                      lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                  }
+                  if (lp.flags != desiredFlags) {
+                      lp.flags = desiredFlags
+                      try {
+                          wm.updateViewLayout(islandView, lp)
+                      } catch (_: Exception) {}
+                  }
+              }
+
+              private fun readBatteryPct(): Int {
+                  val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                  return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+              }
+
+              override fun onTrimMemory(level: Int) {
+                  super.onTrimMemory(level)
+                  if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                      islandView.pauseAndSleep()
+                  }
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+
+              override fun onDestroy() {
+                  IslandBus.onEvent = null
+                  IslandBus.onDismiss = null
+                  IslandBus.onConfigChanged = null
+                  mainHandler.removeCallbacksAndMessages(null)
+                  try { unregisterReceiver(systemReceiver) } catch (_: Exception) {}
+                  try {
+                      islandView.pauseAndSleep()
+                      wm.removeView(islandView)
+                  } catch (_: Exception) {}
+                  super.onDestroy()
+              }
+          }
+
+          class LiteTeardropView(
+              context: Context,
+              private val onTap: () -> Unit,
+              private val onSwipeUp: () -> Unit,
+              private val onLongPress: () -> Unit
+          ) : View(context) {
+
+              private val d = resources.displayMetrics.density
+              private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+              private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0x26FFFFFF
+                  style = Paint.Style.STROKE
+                  strokeWidth = 1f * d
+              }
+              private val leftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textSize = 11.5f * d
+                  typeface = Typeface.DEFAULT_BOLD
+                  textAlign = Paint.Align.LEFT
+              }
+              private val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textSize = 11.5f * d
+                  typeface = Typeface.DEFAULT_BOLD
+                  textAlign = Paint.Align.RIGHT
+              }
+              private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFE4E4E7.toInt()
+                  textSize = 12f * d
+                  typeface = Typeface.DEFAULT
+                  textAlign = Paint.Align.CENTER
+              }
+              private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFF9CA3AF.toInt()
+                  textSize = 10f * d
+                  textAlign = Paint.Align.CENTER
+              }
+
+              private val path = Path()
+              private val touchHandler = Handler(Looper.getMainLooper())
+              private var animator: ValueAnimator? = null
+
+              private var idleW = IslandPrefs.getIdleWidthDp(context) * d
+              private var curW = idleW
+              private var curH = 28f * d
+              private val earR = 14f * d
+              private var botR = 18f * d
+
+              private var isExpanded = false
+              private var leftLabel = ""
+              private var rightLabel = ""
+              private var subLabel = ""
+
+              private var downX = 0f
+              private var downY = 0f
+              private var longPressTriggered = false
+
+              private val lpRunnable = Runnable {
+                  longPressTriggered = true
+                  onLongPress()
+              }
+
+              fun reloadCalibration() {
+                  idleW = IslandPrefs.getIdleWidthDp(context) * d
+              }
+
+              override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                  setMeasuredDimension((336f * d).toInt(), (116f * d).toInt())
+              }
+
+              fun showCompact(event: IslandEvent) {
+                  isExpanded = false
+                  leftLabel = event.left
+                  rightLabel = event.right
+                  subLabel = event.expandedSub.ifBlank { "${event.left}  ${event.right}" }
+                  leftPaint.color = event.accent
+                  rightPaint.color = Color.WHITE
+                  botR = 20f * d
+                  animateSize(236f * d, 35f * d, null)
+              }
+
+              fun toggleExpanded() {
+                  isExpanded = !isExpanded
+                  if (isExpanded) {
+                      botR = 26f * d
+                      animateSize(304f * d, 102f * d, null)
+                  } else {
+                      botR = 20f * d
+                      animateSize(236f * d, 35f * d, null)
+                  }
+              }
+
+              fun collapseToIdle(onEnd: () -> Unit) {
+                  isExpanded = false
+                  leftLabel = ""
+                  rightLabel = ""
+                  subLabel = ""
+                  botR = 18f * d
+                  animateSize(idleW, 28f * d, onEnd)
+              }
+
+              private fun animateSize(targetW: Float, targetH: Float, onEnd: (() -> Unit)?) {
+                  animator?.cancel()
+                  val startW = curW
+                  val startH = curH
+                  animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                      duration = 250L
+                      interpolator = DecelerateInterpolator(2f)
+                      addUpdateListener {
+                          val f = it.animatedValue as Float
+                          curW = startW + (targetW - startW) * f
+                          curH = startH + (targetH - startH) * f
+                          invalidate()
+                      }
+                      if (onEnd != null) {
+                          addListener(object : AnimatorListenerAdapter() {
+                              override fun onAnimationEnd(animation: Animator) = onEnd()
+                          })
+                      }
+                      start()
+                  }
+              }
+
+              fun pauseAndSleep() {
+                  touchHandler.removeCallbacks(lpRunnable)
+                  animator?.cancel()
+                  animator = null
+              }
+
+              override fun onTouchEvent(event: MotionEvent): Boolean {
+                  val cx = width * 0.5f
+                  val insideX = event.x >= (cx - curW * 0.5f - 8f * d) &&
+                      event.x <= (cx + curW * 0.5f + 8f * d)
+                  val insideY = event.y <= (curH + 10f * d)
+
+                  when (event.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          if (!insideX || !insideY) return false
+                          downX = event.x
+                          downY = event.y
+                          longPressTriggered = false
+                          touchHandler.postDelayed(lpRunnable, 550L)
+                          return true
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          if (Math.abs(event.x - downX) > 12f * d || Math.abs(event.y - downY) > 12f * d) {
+                              touchHandler.removeCallbacks(lpRunnable)
+                          }
+                          return true
+                      }
+                      MotionEvent.ACTION_UP -> {
+                          touchHandler.removeCallbacks(lpRunnable)
+                          if (longPressTriggered) return true
+                          val dy = event.y - downY
+                          if (dy < -22f * d) {
+                              onSwipeUp()
+                          } else {
+                              onTap()
+                          }
+                          return true
+                      }
+                      MotionEvent.ACTION_CANCEL -> {
+                          touchHandler.removeCallbacks(lpRunnable)
+                          return true
+                      }
+                  }
+                  return super.onTouchEvent(event)
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  val cx = width * 0.5f
+                  val left = cx - curW * 0.5f
+                  val right = cx + curW * 0.5f
+                  val bottom = curH
+
+                  path.rewind()
+                  path.moveTo(left - earR, 0f)
+                  path.quadTo(left, 0f, left, earR)
+                  path.lineTo(left, bottom - botR)
+                  path.quadTo(left, bottom, left + botR, bottom)
+                  path.lineTo(right - botR, bottom)
+                  path.quadTo(right, bottom, right, bottom - botR)
+                  path.lineTo(right, earR)
+                  path.quadTo(right, 0f, right + earR, 0f)
+                  path.close()
+
+                  canvas.drawPath(path, bgPaint)
+                  canvas.drawPath(path, borderPaint)
+
+                  if (!isExpanded && leftLabel.isNotEmpty()) {
+                      val baseline = bottom * 0.64f
+                      canvas.drawText(leftLabel, left + 14f * d, baseline, leftPaint)
+                      canvas.drawText(rightLabel, right - 14f * d, baseline, rightPaint)
+                  } else if (isExpanded && subLabel.isNotEmpty()) {
+                      // Top 36dp stays clear of Vivo Y16 teardrop camera lens!
+                      canvas.drawText(leftLabel, left + 18f * d, 46f * d, leftPaint)
+                      canvas.drawText(rightLabel, right - 18f * d, 46f * d, rightPaint)
+                      canvas.drawText(subLabel.take(38), cx, 69f * d, subPaint)
+                      canvas.drawText("Tap to shrink • Swipe up to hide • Hold for utility", cx, 89f * d, hintPaint)
+                  }
+              }
+          }
+          EOF_SERVICE
+
+          cat << 'EOF_BRIDGE' > app/src/main/java/com/y16/teardropisland/IslandDataBridge.kt
+          package com.y16.teardropisland
+
+          import android.app.Notification
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.res.Configuration
+          import android.media.session.MediaSessionManager
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+
+          class IslandDataBridge : NotificationListenerService() {
+
+              private val otpRegex = Regex("""(?i)(?:otp|code|pin|verification|upi)[^\d]{0,16}(\d{4,8})\b""")
+              private var msm: MediaSessionManager? = null
+
+              private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+                  val active = controllers?.firstOrNull()
+                  val title = active?.metadata?.description?.title?.toString()
+                  val artist = active?.metadata?.description?.subtitle?.toString().orEmpty()
+                  if (!title.isNullOrBlank()) {
+                      IslandBus.dispatch(
+                          IslandEvent(
+                              left = "🎵",
+                              right = title.take(10),
+                              accent = 0xFFF43F5E.toInt(),
+                              autoHideMs = 0L,
+                              expandedSub = if (artist.isNotBlank()) "$title — $artist" else title
+                          )
+                      )
+                  }
+              }
+
+              override fun onListenerConnected() {
+                  super.onListenerConnected()
+                  try {
+                      msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+                      val comp = ComponentName(this, IslandDataBridge::class.java)
+                      msm?.addOnActiveSessionsChangedListener(sessionListener, comp)
+                  } catch (_: Exception) {}
+              }
+
+              override fun onListenerDisconnected() {
+                  try { msm?.removeOnActiveSessionsChangedListener(sessionListener) } catch (_: Exception) {}
+                  super.onListenerDisconnected()
+              }
+
+              override fun onNotificationPosted(sbn: StatusBarNotification?) {
+                  if (sbn == null || sbn.packageName == packageName) return
+                  if (IslandPrefs.isAutoHideLandscape(this) &&
+                      resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                  ) return
+
+                  val extras = sbn.notification.extras
+                  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+                  val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                  if (title.isBlank() && text.isBlank()) return
+
+                  // 1. One-Tap Bank / UPI OTP Pill
+                  val otpMatch = otpRegex.find("$title $text")
+                  if (otpMatch != null) {
+                      val code = otpMatch.groupValues[1]
+                      IslandBus.dispatch(
+                          IslandEvent(
+                              left = "🔐 OTP",
+                              right = code,
+                              accent = 0xFF34D399.toInt(),
+                              autoHideMs = 9500L,
+                              clickCopyText = code,
+                              expandedSub = "Tap island to copy OTP $code"
+                          )
+                      )
+                      return
+                  }
+
+                  // 2. Live Download Progress Pill
+                  val max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+                  val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+                  if (max > 0 && progress in 1..max) {
+                      val pct = (progress * 100) / max
+                      IslandBus.dispatch(
+                          IslandEvent(
+                              left = "⬇️",
+                              right = "$pct%",
+                              accent = 0xFFA78BFA.toInt(),
+                              autoHideMs = if (pct >= 100) 2500L else 0L,
+                              expandedSub = "Downloading: ${title.take(26)} ($pct%)"
+                          )
+                      )
+                      return
+                  }
+
+                  // 3. Google Maps Turn-by-Turn Navigation Wings
+                  if (sbn.packageName == "com.google.android.apps.maps" && sbn.isOngoing) {
+                      val dist = title.take(8).ifEmpty { "Nav" }
+                      val eta = text.take(8).ifEmpty { "ETA" }
+                      IslandBus.dispatch(
+                          IslandEvent(
+                              left = "↱ $dist",
+                              right = eta,
+                              accent = 0xFF38BDF8.toInt(),
+                              autoHideMs = 0L,
+                              expandedSub = "$title • $text"
+                          )
+                      )
+                      return
+                  }
+
+                  // 4. WhatsApp / Chat / General Notifications (Skip persistent system noise)
+                  if (!sbn.isOngoing) {
+                      val sender = title.take(10).ifEmpty { "Alert" }
+                      val snippet = text.take(11).ifEmpty { "New" }
+                      IslandBus.dispatch(
+                          IslandEvent(
+                              left = "💬 $sender",
+                              right = snippet,
+                              accent = 0xFF34D399.toInt(),
+                              autoHideMs = 4500L,
+                              expandedSub = "$title: $text"
+                          )
+                      )
+                  }
+              }
+
+              override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+                  if (sbn?.packageName == "com.google.android.apps.maps") {
+                      IslandBus.dismiss()
+                  }
+              }
+          }
+          EOF_BRIDGE
+
+          cat << 'EOF_MAIN' > app/src/main/java/com/y16/teardropisland/MainActivity.kt
+          package com.y16.teardropisland
+
+          import android.app.Activity
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.TextUtils
+          import android.view.Gravity
+          import android.widget.*
+
+          class MainActivity : Activity() {
+
+              private lateinit var statusA11y: TextView
+              private lateinit var statusNotif: TextView
+              private lateinit var widthLabel: TextView
+              private var testStep = 0
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val scroll = ScrollView(this).apply {
+                      setBackgroundColor(0xFF090B12.toInt())
+                  }
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(42), dp(20), dp(32))
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "Y16 Teardrop Island"
+                      textSize = 24f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(Color.WHITE)
+                  })
+
+                  root.addView(TextView(this).apply {
+                      text = "Android 12 / Funtouch OS 12 • Ultra-Lite (<10 MB RAM)"
+                      textSize = 12.5f
+                      setTextColor(0xFF34D399.toInt())
+                      setPadding(0, dp(4), 0, dp(18))
+                  })
+
+                  statusA11y = makeStatusRow()
+                  statusNotif = makeStatusRow()
+                  root.addView(statusA11y)
+                  root.addView(statusNotif)
+
+                  root.addView(makeActionButton("1. Enable Teardrop Overlay (Accessibility)", 0xFF4F46E5.toInt()) {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  })
+
+                  root.addView(makeActionButton("2. Enable Notification Access (OTP, Maps, Music)", 0xFF0284C7.toInt()) {
+                      startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                  })
+
+                  root.addView(makeActionButton("3. Vivo Battery Settings (Allow Background)", 0xFF27272A.toInt()) {
+                      startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                          data = Uri.parse("package:$packageName")
+                      })
+                  })
+
+                  root.addView(makeActionButton("✨ Test Island Around Your Notch Now", 0xFF059669.toInt()) {
+                      if (!isAccessibilityEnabled()) {
+                          Toast.makeText(this, "Enable Step 1 (Accessibility) first!", Toast.LENGTH_SHORT).show()
+                      } else {
+                          fireSampleEvent()
+                      }
+                  })
+
+                  // Calibration & Quick Utility Card
+                  val card = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                      background = roundedBg(0xFF141724.toInt(), 18)
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(16) }
+                  }
+
+                  val savedW = IslandPrefs.getIdleWidthDp(this)
+                  widthLabel = TextView(this).apply {
+                      text = "Idle Teardrop Width: ${savedW}dp"
+                      textSize = 13f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(Color.WHITE)
+                  }
+                  card.addView(widthLabel)
+
+                  card.addView(SeekBar(this).apply {
+                      max = 52
+                      progress = (savedW - 58).coerceIn(0, 52)
+                      setPadding(0, dp(8), 0, dp(14))
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                              val w = 58 + p
+                              widthLabel.text = "Idle Teardrop Width: ${w}dp"
+                              IslandPrefs.setIdleWidthDp(this@MainActivity, w)
+                          }
+                          override fun onStartTrackingTouch(sb: SeekBar?) {}
+                          override fun onStopTrackingTouch(sb: SeekBar?) {}
+                      })
+                  })
+
+                  card.addView(TextView(this).apply {
+                      text = "Long-Press Teardrop Shortcut (Hold 0.55s):"
+                      textSize = 13f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(Color.WHITE)
+                      setPadding(0, dp(4), 0, dp(8))
+                  })
+
+                  val lpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  val actions = listOf("torch" to "🔦 Torch", "screenshot" to "📸 Snap", "lock" to "🔒 Lock")
+                  actions.forEach { (key, label) ->
+                      lpRow.addView(Button(this).apply {
+                          text = label
+                          textSize = 12f
+                          setTextColor(Color.WHITE)
+                          background = roundedBg(
+                              if (IslandPrefs.getLongPressAction(this@MainActivity) == key) 0xFF4F46E5.toInt() else 0xFF27272A.toInt(),
+                              12
+                          )
+                          layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                              marginEnd = dp(6)
+                          }
+                          setOnClickListener {
+                              IslandPrefs.setLongPressAction(this@MainActivity, key)
+                              Toast.makeText(this@MainActivity, "Hold island for: $label", Toast.LENGTH_SHORT).show()
+                              recreate()
+                          }
+                      })
+                  }
+                  card.addView(lpRow)
+
+                  card.addView(Switch(this).apply {
+                      text = "Smart Auto-Hide in Landscape / Games"
+                      textSize = 13f
+                      setTextColor(0xFFE4E4E7.toInt())
+                      isChecked = IslandPrefs.isAutoHideLandscape(this@MainActivity)
+                      setPadding(0, dp(14), 0, 0)
+                      setOnCheckedChangeListener { _, checked ->
+                          IslandPrefs.setAutoHideLandscape(this@MainActivity, checked)
+                      }
+                  })
+
+                  root.addView(card)
+                  scroll.addView(root)
+                  setContentView(scroll)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  val a11yOk = isAccessibilityEnabled()
+                  val notifOk = isNotificationAccessEnabled()
+                  statusA11y.text = if (a11yOk) "✅ Teardrop Overlay: ACTIVE" else "❌ Teardrop Overlay: OFF (Tap Step 1)"
+                  statusA11y.setTextColor(if (a11yOk) 0xFF34D399.toInt() else 0xFFF87171.toInt())
+                  statusNotif.text = if (notifOk) "✅ Notification Bridge: ACTIVE" else "❌ Notification Bridge: OFF (Tap Step 2)"
+                  statusNotif.setTextColor(if (notifOk) 0xFF34D399.toInt() else 0xFFFBBF24.toInt())
+              }
+
+              private fun fireSampleEvent() {
+                  val samples = listOf(
+                      IslandEvent("🔐 OTP", "482910", 0xFF34D399.toInt(), 8000L, "482910", "Tap island once to copy OTP!"),
+                      IslandEvent("🎵 Music", "Midnight", 0xFFF43F5E.toInt(), 7000L, null, "Midnight Halo — Funtouch Lo-Fi"),
+                      IslandEvent("↱ 200m", "12 min", 0xFF38BDF8.toInt(), 7000L, null, "Keep right toward Eastern Express Hwy"),
+                      IslandEvent("⚡ 18W", "85%", 0xFF34D399.toInt(), 6000L, null, "Vivo 18W FlashCharge • 5000mAh")
+                  )
+                  IslandBus.dispatch(samples[testStep % samples.size])
+                  testStep++
+              }
+
+              private fun isAccessibilityEnabled(): Boolean {
+                  val expected = ComponentName(this, TeardropIslandService::class.java).flattenToString()
+                  val enabled = Settings.Secure.getString(
+                      contentResolver,
+                      Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                  ) ?: return false
+                  val splitter = TextUtils.SimpleStringSplitter(':')
+                  splitter.setString(enabled)
+                  while (splitter.hasNext()) {
+                      if (splitter.next().equals(expected, ignoreCase = true)) return true
+                  }
+                  return false
+              }
+
+              private fun isNotificationAccessEnabled(): Boolean {
+                  val enabled = Settings.Secure.getString(
+                      contentResolver,
+                      "enabled_notification_listeners"
+                  ) ?: return false
+                  return enabled.contains(packageName)
+              }
+
+              private fun makeStatusRow(): TextView = TextView(this).apply {
+                  textSize = 13f
+                  typeface = Typeface.DEFAULT_BOLD
+                  setPadding(dp(12), dp(8), dp(12), dp(8))
+                  background = roundedBg(0xFF141724.toInt(), 12)
+                  layoutParams = LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT,
+                      LinearLayout.LayoutParams.WRAP_CONTENT
+                  ).apply { bottomMargin = dp(8) }
+              }
+
+              private fun makeActionButton(label: String, bgColor: Int, onClick: () -> Unit): Button =
+                  Button(this).apply {
+                      text = label
+                      textSize = 13.5f
+                      isAllCaps = false
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(Color.WHITE)
+                      gravity = Gravity.CENTER
+                      background = roundedBg(bgColor, 14)
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          dp(48)
+                      ).apply { topMargin = dp(10) }
+                      setOnClickListener { onClick() }
+                  }
+
+              private fun roundedBg(color: Int, radiusDp: Int): GradientDrawable =
+                  GradientDrawable().apply {
+                      setColor(color)
+                      cornerRadius = dp(radiusDp).toFloat()
+                  }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+          }
+          EOF_MAIN
+
+      - name: Build Vivo Y16 Ultra-Lite Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload Vivo Y16 APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: Y16-Teardrop-Island-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
