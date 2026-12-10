@@ -19,7 +19,7 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Create Ultra-Lite Vivo Y16 Android 12 Project
+      - name: Create Functional Ultra-Lite Vivo Y16 Android 12 Project
         run: |
           mkdir -p app/src/main/java/com/y16/teardropisland
           mkdir -p app/src/main/res/xml
@@ -72,8 +72,8 @@ jobs:
                   applicationId = "com.y16.teardropisland"
                   minSdk = 30
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0-y16-lite"
+                  versionCode = 2
+                  versionName = "2.0-y16-lite"
               }
 
               buildTypes {
@@ -166,9 +166,11 @@ jobs:
                           android:resource="@xml/accessibility_lite_config" />
                   </service>
 
+                  <!-- exported=true is REQUIRED on Android 12+ so the OS can bind NotificationListenerService -->
                   <service
                       android:name=".IslandDataBridge"
-                      android:exported="false"
+                      android:exported="true"
+                      android:label="@string/app_name"
                       android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
                       <intent-filter>
                           <action android:name="android.service.notification.NotificationListenerService" />
@@ -182,28 +184,67 @@ jobs:
           cat << 'EOF_BUS' > app/src/main/java/com/y16/teardropisland/IslandBus.kt
           package com.y16.teardropisland
 
+          import android.app.PendingIntent
           import android.content.Context
+          import android.graphics.Bitmap
+
+          enum class EventKind {
+              MUSIC, NOTIFICATION, OTP, DOWNLOAD, NAV, CALL, SYSTEM
+          }
 
           data class IslandEvent(
+              val id: String,
+              val kind: EventKind,
               val left: String,
               val right: String,
               val accent: Int,
+              val title: String = "",
+              val subtitle: String = "",
+              val isOngoing: Boolean = false,
               val autoHideMs: Long = 0L,
               val clickCopyText: String? = null,
-              val expandedSub: String = ""
+              val contentIntent: PendingIntent? = null,
+              val notifKey: String? = null,
+              val iconBitmap: Bitmap? = null,
+              val isPlaying: Boolean = false,
+              val progressPct: Int = -1
           )
 
           object IslandBus {
               var onEvent: ((IslandEvent) -> Unit)? = null
-              var onDismiss: (() -> Unit)? = null
+              var onRemoveOngoing: ((String) -> Unit)? = null
               var onConfigChanged: (() -> Unit)? = null
+              var onMediaAction: ((String) -> Unit)? = null
+              var onDismissNotif: ((String) -> Unit)? = null
+
+              var isOverlayConnected: Boolean = false
+              var isBridgeConnected: Boolean = false
+              var lastEventSummary: String = "Waiting for live music or notification..."
+              var bufferedOngoing: IslandEvent? = null
 
               fun dispatch(event: IslandEvent) {
+                  lastEventSummary = "${event.left} ${event.right} • ${event.title.ifBlank { event.subtitle }}".trim()
+                  if (event.isOngoing) {
+                      bufferedOngoing = event
+                  }
                   onEvent?.invoke(event)
               }
 
-              fun dismiss() {
-                  onDismiss?.invoke()
+              fun removeOngoing(id: String) {
+                  if (bufferedOngoing?.id == id) {
+                      bufferedOngoing = null
+                  }
+                  onRemoveOngoing?.invoke(id)
+              }
+
+              fun mediaAction(action: String) {
+                  onMediaAction?.invoke(action)
+              }
+
+              fun dismissNotification(key: String?) {
+                  if (!key.isNullOrEmpty()) {
+                      onDismissNotif?.invoke(key)
+                  }
               }
           }
 
@@ -237,6 +278,16 @@ jobs:
                       .edit().putBoolean("auto_hide_land", enabled).apply()
                   IslandBus.onConfigChanged?.invoke()
               }
+
+              fun isAlwaysNotchTouch(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .getBoolean("always_notch_touch", false)
+
+              fun setAlwaysNotchTouch(ctx: Context, enabled: Boolean) {
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .edit().putBoolean("always_notch_touch", enabled).apply()
+                  IslandBus.onConfigChanged?.invoke()
+              }
           }
           EOF_BUS
 
@@ -251,6 +302,9 @@ jobs:
           import android.content.res.Configuration
           import android.graphics.*
           import android.hardware.camera2.CameraManager
+          import android.media.AudioDeviceCallback
+          import android.media.AudioDeviceInfo
+          import android.media.AudioManager
           import android.os.BatteryManager
           import android.os.Build
           import android.os.Handler
@@ -265,15 +319,46 @@ jobs:
               private lateinit var wm: WindowManager
               private lateinit var lp: WindowManager.LayoutParams
               private lateinit var islandView: LiteTeardropView
+              private lateinit var audioManager: AudioManager
               private val mainHandler = Handler(Looper.getMainLooper())
 
               private var isScreenOn = true
-              private var hasActiveEvent = false
               private var torchOn = false
-              private var currentEvent: IslandEvent? = null
+              private var ignoreInitialRinger = true
+              private var ignoreInitialAudio = true
 
-              private val hideRunnable = Runnable {
-                  dismissToSleep()
+              private var ongoingEvent: IslandEvent? = null
+              private var transientEvent: IslandEvent? = null
+
+              private val hideTransientRunnable = Runnable {
+                  transientEvent = null
+                  syncDisplayedEvent(animateIfIdle = true)
+              }
+
+              private val audioDeviceCallback = object : AudioDeviceCallback() {
+                  override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                      if (ignoreInitialAudio || !isScreenOn) return
+                      val headset = addedDevices.firstOrNull { isPersonalAudioDevice(it.type) } ?: return
+                      val rawName = headset.productName?.toString()?.trim().orEmpty()
+                      val label = if (rawName.isNotBlank() && !rawName.equals(Build.MODEL, true)) {
+                          rawName
+                      } else {
+                          "Audio Device"
+                      }
+                      showEvent(
+                          IslandEvent(
+                              id = "audio_connect",
+                              kind = EventKind.SYSTEM,
+                              left = "🎧 Connected",
+                              right = label.take(10),
+                              accent = 0xFF38BDF8.toInt(),
+                              title = label,
+                              subtitle = "Audio output switched automatically",
+                              isOngoing = false,
+                              autoHideMs = 4000L
+                          )
+                      )
+                  }
               }
 
               private val systemReceiver = object : BroadcastReceiver() {
@@ -282,53 +367,99 @@ jobs:
                           Intent.ACTION_SCREEN_OFF -> {
                               isScreenOn = false
                               islandView.pauseAndSleep()
-                              setWindowVisible(false)
+                              applyWindowState(visible = false, touchable = false, wDp = 76, hDp = 28)
                           }
                           Intent.ACTION_SCREEN_ON -> {
                               isScreenOn = true
-                              if (hasActiveEvent && !shouldHideForLandscape()) {
-                                  setWindowVisible(true)
-                              }
+                              syncDisplayedEvent(animateIfIdle = false)
                           }
                           Intent.ACTION_POWER_CONNECTED -> {
                               val pct = readBatteryPct()
                               showEvent(
                                   IslandEvent(
-                                      left = "⚡ 18W",
+                                      id = "charge",
+                                      kind = EventKind.SYSTEM,
+                                      left = "⚡ Charging",
                                       right = "$pct%",
                                       accent = 0xFF34D399.toInt(),
+                                      title = "Vivo FlashCharge • $pct%",
+                                      subtitle = "5000mAh Battery charging",
+                                      isOngoing = false,
                                       autoHideMs = 4500L,
-                                      expandedSub = "Vivo FlashCharge Active • $pct% battery"
+                                      progressPct = pct
                                   )
                               )
                           }
                           Intent.ACTION_POWER_DISCONNECTED -> {
-                              if (currentEvent?.left?.startsWith("⚡") == true) {
-                                  dismissToSleep()
+                              if (transientEvent?.id == "charge") {
+                                  transientEvent = null
+                                  syncDisplayedEvent(animateIfIdle = true)
                               }
+                          }
+                          AudioManager.RINGER_MODE_CHANGED_ACTION -> {
+                              if (ignoreInitialRinger) {
+                                  ignoreInitialRinger = false
+                                  return
+                              }
+                              val mode = intent.getIntExtra(
+                                  AudioManager.EXTRA_RINGER_MODE,
+                                  AudioManager.RINGER_MODE_NORMAL
+                              )
+                              val (left, right, accent, title) = when (mode) {
+                                  AudioManager.RINGER_MODE_SILENT ->
+                                      Quad("🔕", "Silent", 0xFFF43F5E.toInt(), "Silent Mode Active")
+                                  AudioManager.RINGER_MODE_VIBRATE ->
+                                      Quad("📳", "Vibrate", 0xFFF59E0B.toInt(), "Vibrate Mode Active")
+                                  else ->
+                                      Quad("🔔", "Ring", 0xFF34D399.toInt(), "Ring Mode Active")
+                              }
+                              showEvent(
+                                  IslandEvent(
+                                      id = "ringer",
+                                      kind = EventKind.SYSTEM,
+                                      left = left,
+                                      right = right,
+                                      accent = accent,
+                                      title = title,
+                                      subtitle = "Funtouch OS Sound Profile",
+                                      isOngoing = false,
+                                      autoHideMs = 2600L
+                                  )
+                              )
                           }
                       }
                   }
               }
 
+              private data class Quad(val a: String, val b: String, val c: Int, val d: String)
+
               override fun onServiceConnected() {
                   super.onServiceConnected()
+                  IslandBus.isOverlayConnected = true
                   wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
                   islandView = LiteTeardropView(
                       context = this,
-                      onTap = { handleTap() },
-                      onSwipeUp = { dismissToSleep() },
-                      onLongPress = { performLongPressUtility() }
+                      onAction = { action -> handleViewAction(action) },
+                      onSwipeUp = { handleSwipeUp() },
+                      onLongPress = { performLongPressUtility() },
+                      onOutsideTap = {
+                          if (islandView.isExpanded) {
+                              collapseExpandedToCompact()
+                          }
+                      }
                   )
 
                   lp = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      dp(84),
+                      dp(32),
                       WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                          WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -342,11 +473,20 @@ jobs:
                   wm.addView(islandView, lp)
 
                   IslandBus.onEvent = { ev -> mainHandler.post { showEvent(ev) } }
-                  IslandBus.onDismiss = { mainHandler.post { dismissToSleep() } }
+                  IslandBus.onRemoveOngoing = { id ->
+                      mainHandler.post {
+                          if (ongoingEvent?.id == id) {
+                              ongoingEvent = null
+                              if (transientEvent == null) {
+                                  syncDisplayedEvent(animateIfIdle = true)
+                              }
+                          }
+                      }
+                  }
                   IslandBus.onConfigChanged = {
                       mainHandler.post {
                           islandView.reloadCalibration()
-                          if (shouldHideForLandscape()) setWindowVisible(false)
+                          syncDisplayedEvent(animateIfIdle = false)
                       }
                   }
 
@@ -355,6 +495,7 @@ jobs:
                       addAction(Intent.ACTION_SCREEN_ON)
                       addAction(Intent.ACTION_POWER_CONNECTED)
                       addAction(Intent.ACTION_POWER_DISCONNECTED)
+                      addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
                   }
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                       registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED)
@@ -362,6 +503,24 @@ jobs:
                       @Suppress("UnspecifiedRegisterReceiverFlag")
                       registerReceiver(systemReceiver, filter)
                   }
+
+                  audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+                  mainHandler.postDelayed({ ignoreInitialAudio = false }, 1200L)
+
+                  // If music/maps was already active before Accessibility connected, show it now!
+                  IslandBus.bufferedOngoing?.let { showEvent(it) } ?: syncDisplayedEvent(false)
+              }
+
+              private fun isPersonalAudioDevice(type: Int): Boolean {
+                  if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                      type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                      type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                      type == AudioDeviceInfo.TYPE_USB_HEADSET
+                  ) return true
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                      type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                  ) return true
+                  return false
               }
 
               private fun shouldHideForLandscape(): Boolean {
@@ -371,38 +530,153 @@ jobs:
 
               override fun onConfigurationChanged(newConfig: Configuration) {
                   super.onConfigurationChanged(newConfig)
-                  if (IslandPrefs.isAutoHideLandscape(this) &&
-                      newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
-                  ) {
-                      setWindowVisible(false)
-                  } else if (hasActiveEvent && isScreenOn) {
-                      setWindowVisible(true)
-                  }
+                  syncDisplayedEvent(animateIfIdle = false)
               }
+
+              private fun activeEvent(): IslandEvent? = transientEvent ?: ongoingEvent
 
               private fun showEvent(event: IslandEvent) {
-                  if (!isScreenOn || shouldHideForLandscape()) return
-                  currentEvent = event
-                  hasActiveEvent = true
-                  mainHandler.removeCallbacks(hideRunnable)
-                  setWindowVisible(true)
-                  islandView.showCompact(event)
-                  if (event.autoHideMs > 0L) {
-                      mainHandler.postDelayed(hideRunnable, event.autoHideMs)
+                  if (event.isOngoing) {
+                      ongoingEvent = event
+                      // If a temporary notification is currently open, let it finish before showing ongoing
+                      if (transientEvent != null && event.id != transientEvent?.id) {
+                          return
+                      }
+                  } else {
+                      transientEvent = event
+                      mainHandler.removeCallbacks(hideTransientRunnable)
+                      if (event.autoHideMs > 0L) {
+                          mainHandler.postDelayed(hideTransientRunnable, event.autoHideMs)
+                      }
+                  }
+                  syncDisplayedEvent(animateIfIdle = false)
+              }
+
+              private fun syncDisplayedEvent(animateIfIdle: Boolean) {
+                  if (!isScreenOn || shouldHideForLandscape()) {
+                      applyWindowState(visible = false, touchable = false, wDp = 76, hDp = 28)
+                      return
+                  }
+                  val ev = activeEvent()
+                  if (ev == null) {
+                      if (animateIfIdle && islandView.visibility == View.VISIBLE) {
+                          islandView.collapseToIdle {
+                              applyIdleState()
+                          }
+                      } else {
+                          applyIdleState()
+                      }
+                      return
+                  }
+
+                  if (islandView.isExpanded) {
+                      applyWindowState(visible = true, touchable = true, wDp = 336, hDp = 160)
+                      islandView.updateEventData(ev, keepExpanded = true)
+                  } else {
+                      applyWindowState(visible = true, touchable = true, wDp = 276, hDp = 44)
+                      islandView.showCompact(ev)
                   }
               }
 
-              private fun handleTap() {
-                  val ev = currentEvent ?: return
-                  if (!ev.clickCopyText.isNullOrEmpty()) {
-                      val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                      cb.setPrimaryClip(ClipData.newPlainText("OTP", ev.clickCopyText))
-                      Toast.makeText(this, "OTP ${ev.clickCopyText} copied!", Toast.LENGTH_SHORT).show()
-                      dismissToSleep()
+              private fun applyIdleState() {
+                  if (IslandPrefs.isAlwaysNotchTouch(this) && isScreenOn && !shouldHideForLandscape()) {
+                      val w = IslandPrefs.getIdleWidthDp(this)
+                      applyWindowState(visible = true, touchable = true, wDp = w + 12, hDp = 32)
+                      islandView.showIdleNotch()
+                  } else {
+                      applyWindowState(visible = false, touchable = false, wDp = 76, hDp = 28)
+                  }
+              }
+
+              private fun collapseExpandedToCompact() {
+                  val ev = activeEvent()
+                  if (ev == null) {
+                      applyIdleState()
                       return
                   }
-                  mainHandler.removeCallbacks(hideRunnable)
-                  islandView.toggleExpanded()
+                  islandView.shrinkToCompact(ev) {
+                      applyWindowState(visible = true, touchable = true, wDp = 276, hDp = 44)
+                  }
+              }
+
+              private fun handleSwipeUp() {
+                  if (islandView.isExpanded) {
+                      collapseExpandedToCompact()
+                      return
+                  }
+                  mainHandler.removeCallbacks(hideTransientRunnable)
+                  if (transientEvent != null) {
+                      transientEvent = null
+                  } else {
+                      ongoingEvent = null
+                  }
+                  syncDisplayedEvent(animateIfIdle = true)
+              }
+
+              private fun handleViewAction(action: String) {
+                  val ev = activeEvent()
+                  if (ev == null) {
+                      // Idle notch tap
+                      Toast.makeText(this, "Hold teardrop 0.55s for Quick Utility", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+
+                  when (action) {
+                      "tap_body" -> {
+                          if (!islandView.isExpanded && !ev.clickCopyText.isNullOrEmpty()) {
+                              copyOtpAndHide(ev.clickCopyText)
+                              return
+                          }
+                          mainHandler.removeCallbacks(hideTransientRunnable)
+                          if (islandView.isExpanded) {
+                              collapseExpandedToCompact()
+                          } else {
+                              applyWindowState(visible = true, touchable = true, wDp = 336, hDp = 160)
+                              islandView.expandCard(ev)
+                          }
+                      }
+                      "media_prev" -> IslandBus.mediaAction("prev")
+                      "media_toggle" -> IslandBus.mediaAction("toggle")
+                      "media_next" -> IslandBus.mediaAction("next")
+                      "media_open" -> {
+                          collapseExpandedToCompact()
+                          if (ev.contentIntent != null) {
+                              try { ev.contentIntent.send() } catch (_: Exception) { IslandBus.mediaAction("open") }
+                          } else {
+                              IslandBus.mediaAction("open")
+                          }
+                      }
+                      "copy_otp" -> {
+                          ev.clickCopyText?.let { copyOtpAndHide(it) }
+                      }
+                      "open_app" -> {
+                          val pi = ev.contentIntent
+                          if (transientEvent?.id == ev.id) transientEvent = null
+                          collapseExpandedToCompact()
+                          try {
+                              pi?.send()
+                          } catch (_: Exception) {
+                              Toast.makeText(this, "Cannot open this notification directly", Toast.LENGTH_SHORT).show()
+                          }
+                          syncDisplayedEvent(animateIfIdle = true)
+                      }
+                      "dismiss" -> {
+                          mainHandler.removeCallbacks(hideTransientRunnable)
+                          IslandBus.dismissNotification(ev.notifKey)
+                          if (transientEvent?.id == ev.id) transientEvent = null
+                          if (ongoingEvent?.id == ev.id) ongoingEvent = null
+                          syncDisplayedEvent(animateIfIdle = true)
+                      }
+                  }
+              }
+
+              private fun copyOtpAndHide(code: String) {
+                  val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  cb.setPrimaryClip(ClipData.newPlainText("OTP", code))
+                  Toast.makeText(this, "OTP $code copied!", Toast.LENGTH_SHORT).show()
+                  mainHandler.removeCallbacks(hideTransientRunnable)
+                  if (transientEvent?.clickCopyText == code) transientEvent = null
+                  syncDisplayedEvent(animateIfIdle = true)
               }
 
               private fun performLongPressUtility() {
@@ -433,27 +707,22 @@ jobs:
                   }
               }
 
-              private fun dismissToSleep() {
-                  mainHandler.removeCallbacks(hideRunnable)
-                  hasActiveEvent = false
-                  currentEvent = null
-                  islandView.collapseToIdle {
-                      setWindowVisible(false)
-                  }
-              }
-
-              private fun setWindowVisible(visible: Boolean) {
+              private fun applyWindowState(visible: Boolean, touchable: Boolean, wDp: Int, hDp: Int) {
                   val targetVis = if (visible) View.VISIBLE else View.GONE
                   if (islandView.visibility != targetVis) {
                       islandView.visibility = targetVis
                   }
-                  val desiredFlags = if (visible) {
+                  val newW = dp(wDp)
+                  val newH = dp(hDp)
+                  val desiredFlags = if (touchable) {
                       lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
                   } else {
                       lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                   }
-                  if (lp.flags != desiredFlags) {
+                  if (lp.flags != desiredFlags || lp.width != newW || lp.height != newH) {
                       lp.flags = desiredFlags
+                      lp.width = newW
+                      lp.height = newH
                       try {
                           wm.updateViewLayout(islandView, lp)
                       } catch (_: Exception) {}
@@ -464,6 +733,8 @@ jobs:
                   val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                   return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
               }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
               override fun onTrimMemory(level: Int) {
                   super.onTrimMemory(level)
@@ -476,10 +747,12 @@ jobs:
               override fun onInterrupt() {}
 
               override fun onDestroy() {
+                  IslandBus.isOverlayConnected = false
                   IslandBus.onEvent = null
-                  IslandBus.onDismiss = null
+                  IslandBus.onRemoveOngoing = null
                   IslandBus.onConfigChanged = null
                   mainHandler.removeCallbacksAndMessages(null)
+                  try { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) } catch (_: Exception) {}
                   try { unregisterReceiver(systemReceiver) } catch (_: Exception) {}
                   try {
                       islandView.pauseAndSleep()
@@ -491,18 +764,24 @@ jobs:
 
           class LiteTeardropView(
               context: Context,
-              private val onTap: () -> Unit,
+              private val onAction: (String) -> Unit,
               private val onSwipeUp: () -> Unit,
-              private val onLongPress: () -> Unit
+              private val onLongPress: () -> Unit,
+              private val onOutsideTap: () -> Unit
           ) : View(context) {
 
               private val d = resources.displayMetrics.density
               private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
               private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = 0x26FFFFFF
+                  color = 0x29FFFFFF
                   style = Paint.Style.STROKE
                   strokeWidth = 1f * d
               }
+              private val btnBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x24FFFFFF }
+              private val primaryBtnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF4F46E5.toInt() }
+              private val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x26FFFFFF }
+              private val progressFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF34D399.toInt() }
+
               private val leftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = Color.WHITE
                   textSize = 11.5f * d
@@ -515,19 +794,33 @@ jobs:
                   typeface = Typeface.DEFAULT_BOLD
                   textAlign = Paint.Align.RIGHT
               }
-              private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = 0xFFE4E4E7.toInt()
-                  textSize = 12f * d
-                  typeface = Typeface.DEFAULT
-                  textAlign = Paint.Align.CENTER
+              private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textSize = 13.5f * d
+                  typeface = Typeface.DEFAULT_BOLD
+                  textAlign = Paint.Align.LEFT
               }
-              private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = 0xFF9CA3AF.toInt()
-                  textSize = 10f * d
+              private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFD4D4D8.toInt()
+                  textSize = 11.5f * d
+                  textAlign = Paint.Align.LEFT
+              }
+              private val btnTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textSize = 11.5f * d
+                  typeface = Typeface.DEFAULT_BOLD
                   textAlign = Paint.Align.CENTER
               }
 
               private val path = Path()
+              private val iconRect = RectF()
+              private val trackRect = RectF()
+              private val fillRect = RectF()
+              private val btnRects = Array(4) { RectF() }
+              private val btnActions = Array(4) { "" }
+              private val btnLabels = Array(4) { "" }
+              private var btnCount = 0
+
               private val touchHandler = Handler(Looper.getMainLooper())
               private var animator: ValueAnimator? = null
 
@@ -537,11 +830,10 @@ jobs:
               private val earR = 14f * d
               private var botR = 18f * d
 
-              private var isExpanded = false
-              private var leftLabel = ""
-              private var rightLabel = ""
-              private var subLabel = ""
+              var isExpanded = false
+                  private set
 
+              private var event: IslandEvent? = null
               private var downX = 0f
               private var downY = 0f
               private var longPressTriggered = false
@@ -553,41 +845,64 @@ jobs:
 
               fun reloadCalibration() {
                   idleW = IslandPrefs.getIdleWidthDp(context) * d
-              }
-
-              override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                  setMeasuredDimension((336f * d).toInt(), (116f * d).toInt())
-              }
-
-              fun showCompact(event: IslandEvent) {
-                  isExpanded = false
-                  leftLabel = event.left
-                  rightLabel = event.right
-                  subLabel = event.expandedSub.ifBlank { "${event.left}  ${event.right}" }
-                  leftPaint.color = event.accent
-                  rightPaint.color = Color.WHITE
-                  botR = 20f * d
-                  animateSize(236f * d, 35f * d, null)
-              }
-
-              fun toggleExpanded() {
-                  isExpanded = !isExpanded
-                  if (isExpanded) {
-                      botR = 26f * d
-                      animateSize(304f * d, 102f * d, null)
-                  } else {
-                      botR = 20f * d
-                      animateSize(236f * d, 35f * d, null)
+                  if (event == null) {
+                      curW = idleW
+                      invalidate()
                   }
+              }
+
+              fun showIdleNotch() {
+                  isExpanded = false
+                  event = null
+                  curW = idleW
+                  curH = 26f * d
+                  botR = 16f * d
+                  invalidate()
+              }
+
+              fun showCompact(ev: IslandEvent) {
+                  isExpanded = false
+                  event = ev
+                  leftPaint.color = ev.accent
+                  progressFillPaint.color = ev.accent
+                  botR = 20f * d
+                  animateSize(244f * d, 35f * d, null)
+              }
+
+              fun updateEventData(ev: IslandEvent, keepExpanded: Boolean) {
+                  event = ev
+                  leftPaint.color = ev.accent
+                  progressFillPaint.color = ev.accent
+                  if (keepExpanded) {
+                      isExpanded = true
+                      curW = 308f * d
+                      curH = 144f * d
+                      botR = 26f * d
+                  }
+                  invalidate()
+              }
+
+              fun expandCard(ev: IslandEvent) {
+                  isExpanded = true
+                  event = ev
+                  leftPaint.color = ev.accent
+                  progressFillPaint.color = ev.accent
+                  botR = 26f * d
+                  animateSize(308f * d, 144f * d, null)
+              }
+
+              fun shrinkToCompact(ev: IslandEvent, onEnd: () -> Unit) {
+                  isExpanded = false
+                  event = ev
+                  botR = 20f * d
+                  animateSize(244f * d, 35f * d, onEnd)
               }
 
               fun collapseToIdle(onEnd: () -> Unit) {
                   isExpanded = false
-                  leftLabel = ""
-                  rightLabel = ""
-                  subLabel = ""
+                  event = null
                   botR = 18f * d
-                  animateSize(idleW, 28f * d, onEnd)
+                  animateSize(idleW, 26f * d, onEnd)
               }
 
               private fun animateSize(targetW: Float, targetH: Float, onEnd: (() -> Unit)?) {
@@ -595,7 +910,7 @@ jobs:
                   val startW = curW
                   val startH = curH
                   animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                      duration = 250L
+                      duration = 230L
                       interpolator = DecelerateInterpolator(2f)
                       addUpdateListener {
                           val f = it.animatedValue as Float
@@ -618,23 +933,31 @@ jobs:
                   animator = null
               }
 
-              override fun onTouchEvent(event: MotionEvent): Boolean {
-                  val cx = width * 0.5f
-                  val insideX = event.x >= (cx - curW * 0.5f - 8f * d) &&
-                      event.x <= (cx + curW * 0.5f + 8f * d)
-                  val insideY = event.y <= (curH + 10f * d)
+              override fun onTouchEvent(ev: MotionEvent): Boolean {
+                  if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                      onOutsideTap()
+                      return false
+                  }
 
-                  when (event.actionMasked) {
+                  val cx = width * 0.5f
+                  val insideX = ev.x >= (cx - curW * 0.5f - 8f * d) &&
+                      ev.x <= (cx + curW * 0.5f + 8f * d)
+                  val insideY = ev.y <= (curH + 10f * d)
+
+                  when (ev.actionMasked) {
                       MotionEvent.ACTION_DOWN -> {
-                          if (!insideX || !insideY) return false
-                          downX = event.x
-                          downY = event.y
+                          if (!insideX || !insideY) {
+                              if (isExpanded) onOutsideTap()
+                              return false
+                          }
+                          downX = ev.x
+                          downY = ev.y
                           longPressTriggered = false
                           touchHandler.postDelayed(lpRunnable, 550L)
                           return true
                       }
                       MotionEvent.ACTION_MOVE -> {
-                          if (Math.abs(event.x - downX) > 12f * d || Math.abs(event.y - downY) > 12f * d) {
+                          if (Math.abs(ev.x - downX) > 12f * d || Math.abs(ev.y - downY) > 12f * d) {
                               touchHandler.removeCallbacks(lpRunnable)
                           }
                           return true
@@ -642,12 +965,20 @@ jobs:
                       MotionEvent.ACTION_UP -> {
                           touchHandler.removeCallbacks(lpRunnable)
                           if (longPressTriggered) return true
-                          val dy = event.y - downY
+                          val dy = ev.y - downY
                           if (dy < -22f * d) {
                               onSwipeUp()
-                          } else {
-                              onTap()
+                              return true
                           }
+                          if (isExpanded) {
+                              for (i in 0 until btnCount) {
+                                  if (btnRects[i].contains(ev.x, ev.y)) {
+                                      onAction(btnActions[i])
+                                      return true
+                                  }
+                              }
+                          }
+                          onAction("tap_body")
                           return true
                       }
                       MotionEvent.ACTION_CANCEL -> {
@@ -655,7 +986,7 @@ jobs:
                           return true
                       }
                   }
-                  return super.onTouchEvent(event)
+                  return super.onTouchEvent(ev)
               }
 
               override fun onDraw(canvas: Canvas) {
@@ -678,16 +1009,102 @@ jobs:
                   canvas.drawPath(path, bgPaint)
                   canvas.drawPath(path, borderPaint)
 
-                  if (!isExpanded && leftLabel.isNotEmpty()) {
-                      val baseline = bottom * 0.64f
-                      canvas.drawText(leftLabel, left + 14f * d, baseline, leftPaint)
-                      canvas.drawText(rightLabel, right - 14f * d, baseline, rightPaint)
-                  } else if (isExpanded && subLabel.isNotEmpty()) {
-                      // Top 36dp stays clear of Vivo Y16 teardrop camera lens!
-                      canvas.drawText(leftLabel, left + 18f * d, 46f * d, leftPaint)
-                      canvas.drawText(rightLabel, right - 18f * d, 46f * d, rightPaint)
-                      canvas.drawText(subLabel.take(38), cx, 69f * d, subPaint)
-                      canvas.drawText("Tap to shrink • Swipe up to hide • Hold for utility", cx, 89f * d, hintPaint)
+                  val ev = event ?: return
+
+                  if (!isExpanded) {
+                      val baseline = bottom * 0.65f
+                      canvas.drawText(ev.left.take(10), left + 13f * d, baseline, leftPaint)
+                      canvas.drawText(ev.right.take(10), right - 13f * d, baseline, rightPaint)
+                      return
+                  }
+
+                  // EXPANDED CARD (Top 32dp stays clear of Vivo Y16 teardrop camera lens!)
+                  val padX = left + 16f * d
+                  var textStartX = padX
+
+                  val bmp = ev.iconBitmap
+                  if (bmp != null && !bmp.isRecycled) {
+                      iconRect.set(padX, 38f * d, padX + 42f * d, 80f * d)
+                      canvas.drawBitmap(bmp, null, iconRect, null)
+                      textStartX = padX + 52f * d
+                  }
+
+                  val maxChars = if (bmp != null) 25 else 33
+                  val titleStr = ev.title.ifBlank { "${ev.left} ${ev.right}" }.take(maxChars)
+                  val subStr = ev.subtitle.ifBlank { ev.right }.take(maxChars + 4)
+
+                  canvas.drawText(titleStr, textStartX, 55f * d, titlePaint)
+                  canvas.drawText(subStr, textStartX, 74f * d, subPaint)
+
+                  // Optional Progress Bar (Music / Download / Charging)
+                  if (ev.progressPct in 0..100) {
+                      val barTop = 86f * d
+                      trackRect.set(padX, barTop, right - 16f * d, barTop + 5f * d)
+                      canvas.drawRoundRect(trackRect, 3f * d, 3f * d, progressTrackPaint)
+                      val fillW = (trackRect.width() * (ev.progressPct / 100f)).coerceAtLeast(6f * d)
+                      fillRect.set(padX, barTop, padX + fillW, barTop + 5f * d)
+                      canvas.drawRoundRect(fillRect, 3f * d, 3f * d, progressFillPaint)
+                  }
+
+                  // Action Buttons Row at bottom of expanded card
+                  val btnTop = 100f * d
+                  val btnBot = 132f * d
+                  val usableW = (right - 16f * d) - padX
+                  val gap = 8f * d
+
+                  when (ev.kind) {
+                      EventKind.MUSIC -> {
+                          btnCount = 4
+                          val bw = (usableW - gap * 3f) / 4f
+                          val labels = arrayOf("⏮", if (ev.isPlaying) "⏸" else "▶", "⏭", "Open")
+                          val acts = arrayOf("media_prev", "media_toggle", "media_next", "media_open")
+                          for (i in 0..3) {
+                              val bx = padX + i * (bw + gap)
+                              btnRects[i].set(bx, btnTop, bx + bw, btnBot)
+                              btnLabels[i] = labels[i]
+                              btnActions[i] = acts[i]
+                          }
+                      }
+                      EventKind.OTP -> {
+                          btnCount = 2
+                          val bw1 = usableW * 0.65f
+                          val bw2 = usableW - bw1 - gap
+                          btnRects[0].set(padX, btnTop, padX + bw1, btnBot)
+                          btnLabels[0] = "📋 Copy ${ev.clickCopyText ?: ""}"
+                          btnActions[0] = "copy_otp"
+                          btnRects[1].set(padX + bw1 + gap, btnTop, right - 16f * d, btnBot)
+                          btnLabels[1] = "Hide"
+                          btnActions[1] = "dismiss"
+                      }
+                      EventKind.SYSTEM -> {
+                          btnCount = 1
+                          btnRects[0].set(padX, btnTop, right - 16f * d, btnBot)
+                          btnLabels[0] = "Dismiss"
+                          btnActions[0] = "dismiss"
+                      }
+                      else -> {
+                          btnCount = 2
+                          val bw = (usableW - gap) / 2f
+                          btnRects[0].set(padX, btnTop, padX + bw, btnBot)
+                          btnLabels[0] = if (ev.kind == EventKind.CALL) "📞 Open Call" else "↗ Open App"
+                          btnActions[0] = "open_app"
+                          btnRects[1].set(padX + bw + gap, btnTop, right - 16f * d, btnBot)
+                          btnLabels[1] = "✕ Dismiss"
+                          btnActions[1] = "dismiss"
+                      }
+                  }
+
+                  for (i in 0 until btnCount) {
+                      val isPrimary = (i == 1 && ev.kind == EventKind.MUSIC) || (i == 0 && ev.kind != EventKind.MUSIC && ev.kind != EventKind.SYSTEM)
+                      primaryBtnPaint.color = ev.accent
+                      canvas.drawRoundRect(
+                          btnRects[i],
+                          14f * d,
+                          14f * d,
+                          if (isPrimary) primaryBtnPaint else btnBgPaint
+                      )
+                      val textY = btnRects[i].centerY() + 4f * d
+                      canvas.drawText(btnLabels[i], btnRects[i].centerX(), textY, btnTextPaint)
                   }
               }
           }
@@ -699,45 +1116,163 @@ jobs:
           import android.app.Notification
           import android.content.ComponentName
           import android.content.Context
+          import android.content.Intent
           import android.content.res.Configuration
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.drawable.Icon
+          import android.media.MediaMetadata
+          import android.media.session.MediaController
           import android.media.session.MediaSessionManager
+          import android.media.session.PlaybackState
           import android.service.notification.NotificationListenerService
           import android.service.notification.StatusBarNotification
 
           class IslandDataBridge : NotificationListenerService() {
 
-              private val otpRegex = Regex("""(?i)(?:otp|code|pin|verification|upi)[^\d]{0,16}(\d{4,8})\b""")
+              private val otpRegex = Regex("""(?i)(?:otp|code|pin|verification|upi|passcode)[^\d]{0,18}(\d{4,8})\b""")
               private var msm: MediaSessionManager? = null
+              private var activeController: MediaController? = null
+
+              private val mediaCallback = object : MediaController.Callback() {
+                  override fun onPlaybackStateChanged(state: PlaybackState?) {
+                      emitMediaUpdate(activeController)
+                  }
+
+                  override fun onMetadataChanged(metadata: MediaMetadata?) {
+                      emitMediaUpdate(activeController)
+                  }
+
+                  override fun onSessionDestroyed() {
+                      attachController(null)
+                      IslandBus.removeOngoing("music")
+                  }
+              }
 
               private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-                  val active = controllers?.firstOrNull()
-                  val title = active?.metadata?.description?.title?.toString()
-                  val artist = active?.metadata?.description?.subtitle?.toString().orEmpty()
-                  if (!title.isNullOrBlank()) {
-                      IslandBus.dispatch(
-                          IslandEvent(
-                              left = "🎵",
-                              right = title.take(10),
-                              accent = 0xFFF43F5E.toInt(),
-                              autoHideMs = 0L,
-                              expandedSub = if (artist.isNotBlank()) "$title — $artist" else title
-                          )
-                      )
-                  }
+                  pickBestController(controllers)
               }
 
               override fun onListenerConnected() {
                   super.onListenerConnected()
+                  IslandBus.isBridgeConnected = true
+
+                  IslandBus.onMediaAction = { cmd -> handleMediaCommand(cmd) }
+                  IslandBus.onDismissNotif = { key ->
+                      try { cancelNotification(key) } catch (_: Exception) {}
+                  }
+
                   try {
                       msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
                       val comp = ComponentName(this, IslandDataBridge::class.java)
                       msm?.addOnActiveSessionsChangedListener(sessionListener, comp)
+                      // Immediately grab any music already playing!
+                      pickBestController(msm?.getActiveSessions(comp))
                   } catch (_: Exception) {}
               }
 
               override fun onListenerDisconnected() {
+                  IslandBus.isBridgeConnected = false
+                  IslandBus.onMediaAction = null
+                  IslandBus.onDismissNotif = null
+                  attachController(null)
                   try { msm?.removeOnActiveSessionsChangedListener(sessionListener) } catch (_: Exception) {}
                   super.onListenerDisconnected()
+              }
+
+              private fun pickBestController(controllers: List<MediaController>?) {
+                  if (controllers.isNullOrEmpty()) {
+                      attachController(null)
+                      IslandBus.removeOngoing("music")
+                      return
+                  }
+                  val playing = controllers.firstOrNull {
+                      it.playbackState?.state == PlaybackState.STATE_PLAYING ||
+                          it.playbackState?.state == PlaybackState.STATE_BUFFERING
+                  }
+                  val chosen = playing ?: controllers.firstOrNull()
+                  attachController(chosen)
+                  emitMediaUpdate(chosen)
+              }
+
+              private fun attachController(controller: MediaController?) {
+                  if (activeController?.sessionToken == controller?.sessionToken) return
+                  try { activeController?.unregisterCallback(mediaCallback) } catch (_: Exception) {}
+                  activeController = controller
+                  try { activeController?.registerCallback(mediaCallback) } catch (_: Exception) {}
+              }
+
+              private fun emitMediaUpdate(ctrl: MediaController?) {
+                  if (ctrl == null) {
+                      IslandBus.removeOngoing("music")
+                      return
+                  }
+                  val pState = ctrl.playbackState
+                  val stateCode = pState?.state ?: PlaybackState.STATE_NONE
+                  val isPlaying = stateCode == PlaybackState.STATE_PLAYING ||
+                      stateCode == PlaybackState.STATE_BUFFERING
+                  val isPaused = stateCode == PlaybackState.STATE_PAUSED
+
+                  if (!isPlaying && !isPaused) {
+                      IslandBus.removeOngoing("music")
+                      return
+                  }
+
+                  val meta = ctrl.metadata
+                  val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                      ?: meta?.description?.title?.toString()
+                      ?: "Playing Media"
+                  val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                      ?: meta?.description?.subtitle?.toString()
+                      ?: ctrl.packageName.substringAfterLast('.')
+
+                  val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                  val pos = pState?.position ?: 0L
+                  val pct = if (duration > 0L) ((pos * 100L) / duration).toInt().coerceIn(0, 100) else -1
+
+                  val rawArt = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                      ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                      ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                  val tinyArt = rawArt?.let { downscaleTiny(it) }
+
+                  IslandBus.dispatch(
+                      IslandEvent(
+                          id = "music",
+                          kind = EventKind.MUSIC,
+                          left = if (isPlaying) "🎵 Live" else "⏸ Paused",
+                          right = title.take(10),
+                          accent = 0xFFF43F5E.toInt(),
+                          title = title,
+                          subtitle = artist,
+                          isOngoing = isPlaying,
+                          autoHideMs = if (isPlaying) 0L else 10000L,
+                          contentIntent = ctrl.sessionActivity,
+                          iconBitmap = tinyArt,
+                          isPlaying = isPlaying,
+                          progressPct = pct
+                      )
+                  )
+              }
+
+              private fun handleMediaCommand(cmd: String) {
+                  val ctrl = activeController ?: return
+                  try {
+                      when (cmd) {
+                          "prev" -> ctrl.transportControls.skipToPrevious()
+                          "next" -> ctrl.transportControls.skipToNext()
+                          "toggle" -> {
+                              val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+                              if (playing) ctrl.transportControls.pause() else ctrl.transportControls.play()
+                          }
+                          "open" -> {
+                              val launch = packageManager.getLaunchIntentForPackage(ctrl.packageName)
+                              if (launch != null) {
+                                  launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  startActivity(launch)
+                              }
+                          }
+                      }
+                  } catch (_: Exception) {}
               }
 
               override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -746,80 +1281,166 @@ jobs:
                       resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                   ) return
 
-                  val extras = sbn.notification.extras
-                  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-                  val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                  val notif = sbn.notification ?: return
+                  if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+                  val extras = notif.extras ?: return
+                  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
+                  val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim()
+                  val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+                  val text = bigText.ifBlank { shortText }
                   if (title.isBlank() && text.isBlank()) return
 
-                  // 1. One-Tap Bank / UPI OTP Pill
-                  val otpMatch = otpRegex.find("$title $text")
-                  if (otpMatch != null) {
-                      val code = otpMatch.groupValues[1]
+                  // 1. Incoming / Ongoing Phone Calls
+                  if (notif.category == Notification.CATEGORY_CALL) {
                       IslandBus.dispatch(
                           IslandEvent(
-                              left = "🔐 OTP",
-                              right = code,
-                              accent = 0xFF34D399.toInt(),
-                              autoHideMs = 9500L,
-                              clickCopyText = code,
-                              expandedSub = "Tap island to copy OTP $code"
+                              id = "call_${sbn.key}",
+                              kind = EventKind.CALL,
+                              left = "📞 Call",
+                              right = title.take(10).ifBlank { "Active" },
+                              accent = 0xFF22C55E.toInt(),
+                              title = title.ifBlank { "Phone Call" },
+                              subtitle = text.ifBlank { "Tap Open Call to answer or manage" },
+                              isOngoing = sbn.isOngoing,
+                              autoHideMs = if (sbn.isOngoing) 0L else 10000L,
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key,
+                              iconBitmap = loadTinyIcon(notif.getLargeIcon())
                           )
                       )
                       return
                   }
 
-                  // 2. Live Download Progress Pill
+                  // 2. One-Tap Bank / UPI / SMS OTP Pill
+                  val otpMatch = otpRegex.find("$title $text")
+                  if (otpMatch != null) {
+                      val code = otpMatch.groupValues[1]
+                      IslandBus.dispatch(
+                          IslandEvent(
+                              id = "otp_$code",
+                              kind = EventKind.OTP,
+                              left = "🔐 OTP",
+                              right = code,
+                              accent = 0xFF34D399.toInt(),
+                              title = title.ifBlank { "Verification OTP" },
+                              subtitle = "Tap pill once to copy $code",
+                              isOngoing = false,
+                              autoHideMs = 12000L,
+                              clickCopyText = code,
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key
+                          )
+                      )
+                      return
+                  }
+
+                  // 3. Live Download Progress Pill (Chrome, Play Store, Telegram, etc.)
                   val max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
                   val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
                   if (max > 0 && progress in 1..max) {
                       val pct = (progress * 100) / max
                       IslandBus.dispatch(
                           IslandEvent(
+                              id = "dl_${sbn.packageName}",
+                              kind = EventKind.DOWNLOAD,
                               left = "⬇️",
                               right = "$pct%",
                               accent = 0xFFA78BFA.toInt(),
-                              autoHideMs = if (pct >= 100) 2500L else 0L,
-                              expandedSub = "Downloading: ${title.take(26)} ($pct%)"
+                              title = title.ifBlank { "Downloading..." },
+                              subtitle = text.ifBlank { "$pct% complete" },
+                              isOngoing = pct < 100,
+                              autoHideMs = if (pct >= 100) 3000L else 0L,
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key,
+                              progressPct = pct
                           )
                       )
                       return
                   }
 
-                  // 3. Google Maps Turn-by-Turn Navigation Wings
+                  // 4. Google Maps Turn-by-Turn Navigation Wings
                   if (sbn.packageName == "com.google.android.apps.maps" && sbn.isOngoing) {
                       val dist = title.take(8).ifEmpty { "Nav" }
                       val eta = text.take(8).ifEmpty { "ETA" }
                       IslandBus.dispatch(
                           IslandEvent(
+                              id = "nav",
+                              kind = EventKind.NAV,
                               left = "↱ $dist",
                               right = eta,
                               accent = 0xFF38BDF8.toInt(),
+                              title = title.ifBlank { "Google Maps Navigation" },
+                              subtitle = text,
+                              isOngoing = true,
                               autoHideMs = 0L,
-                              expandedSub = "$title • $text"
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key
                           )
                       )
                       return
                   }
 
-                  // 4. WhatsApp / Chat / General Notifications (Skip persistent system noise)
-                  if (!sbn.isOngoing) {
-                      val sender = title.take(10).ifEmpty { "Alert" }
-                      val snippet = text.take(11).ifEmpty { "New" }
-                      IslandBus.dispatch(
-                          IslandEvent(
-                              left = "💬 $sender",
-                              right = snippet,
-                              accent = 0xFF34D399.toInt(),
-                              autoHideMs = 4500L,
-                              expandedSub = "$title: $text"
-                          )
+                  // Skip persistent background system service notifications & media shade duplicates
+                  if (sbn.isOngoing || notif.category == Notification.CATEGORY_TRANSPORT) return
+
+                  // 5. WhatsApp, Instagram, SMS, Gmail & All Real App Notifications
+                  val sender = title.take(10).ifEmpty { "Alert" }
+                  val snippet = text.take(10).ifEmpty { "New" }
+                  IslandBus.dispatch(
+                      IslandEvent(
+                          id = "notif_${sbn.key}",
+                          kind = EventKind.NOTIFICATION,
+                          left = "💬 $sender",
+                          right = snippet,
+                          accent = 0xFF34D399.toInt(),
+                          title = title.ifBlank { "Notification" },
+                          subtitle = text,
+                          isOngoing = false,
+                          autoHideMs = 5500L,
+                          contentIntent = notif.contentIntent,
+                          notifKey = sbn.key,
+                          iconBitmap = loadTinyIcon(notif.getLargeIcon())
                       )
-                  }
+                  )
               }
 
               override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-                  if (sbn?.packageName == "com.google.android.apps.maps") {
-                      IslandBus.dismiss()
+                  if (sbn == null) return
+                  when {
+                      sbn.packageName == "com.google.android.apps.maps" -> IslandBus.removeOngoing("nav")
+                      sbn.notification?.category == Notification.CATEGORY_CALL -> IslandBus.removeOngoing("call_${sbn.key}")
+                      else -> IslandBus.removeOngoing("dl_${sbn.packageName}")
+                  }
+              }
+
+              private fun downscaleTiny(src: Bitmap): Bitmap? {
+                  return try {
+                      val scaled = Bitmap.createScaledBitmap(src, 48, 48, true)
+                      if (scaled.config != Bitmap.Config.RGB_565) {
+                          scaled.copy(Bitmap.Config.RGB_565, false).also {
+                              if (scaled != src) scaled.recycle()
+                          }
+                      } else {
+                          scaled
+                      }
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              private fun loadTinyIcon(icon: Icon?): Bitmap? {
+                  if (icon == null) return null
+                  return try {
+                      val drawable = icon.loadDrawable(this) ?: return null
+                      val bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.RGB_565)
+                      val c = Canvas(bmp)
+                      c.drawColor(0xFF18181B.toInt())
+                      drawable.setBounds(0, 0, 48, 48)
+                      drawable.draw(c)
+                      bmp
+                  } catch (_: Exception) {
+                      null
                   }
               }
           }
@@ -845,6 +1466,7 @@ jobs:
 
               private lateinit var statusA11y: TextView
               private lateinit var statusNotif: TextView
+              private lateinit var statusLiveLog: TextView
               private lateinit var widthLabel: TextView
               private var testStep = 0
 
@@ -857,33 +1479,39 @@ jobs:
 
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(dp(20), dp(42), dp(20), dp(32))
+                      setPadding(dp(20), dp(42), dp(20), dp(36))
                   }
 
                   root.addView(TextView(this).apply {
-                      text = "Y16 Teardrop Island"
-                      textSize = 24f
+                      text = "Y16 Teardrop Island v2.0"
+                      textSize = 23f
                       typeface = Typeface.DEFAULT_BOLD
                       setTextColor(Color.WHITE)
                   })
 
                   root.addView(TextView(this).apply {
-                      text = "Android 12 / Funtouch OS 12 • Ultra-Lite (<10 MB RAM)"
-                      textSize = 12.5f
+                      text = "Live Music Controls • WhatsApp • OTP • Earbuds • <10 MB RAM"
+                      textSize = 12f
                       setTextColor(0xFF34D399.toInt())
-                      setPadding(0, dp(4), 0, dp(18))
+                      setPadding(0, dp(4), 0, dp(16))
                   })
 
                   statusA11y = makeStatusRow()
                   statusNotif = makeStatusRow()
+                  statusLiveLog = makeStatusRow().apply {
+                      textSize = 11.5f
+                      typeface = Typeface.DEFAULT
+                      setTextColor(0xFFA1A1AA.toInt())
+                  }
                   root.addView(statusA11y)
                   root.addView(statusNotif)
+                  root.addView(statusLiveLog)
 
                   root.addView(makeActionButton("1. Enable Teardrop Overlay (Accessibility)", 0xFF4F46E5.toInt()) {
                       startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                   })
 
-                  root.addView(makeActionButton("2. Enable Notification Access (OTP, Maps, Music)", 0xFF0284C7.toInt()) {
+                  root.addView(makeActionButton("2. Enable Notification Access (Music, WhatsApp, OTP)", 0xFF0284C7.toInt()) {
                       startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                   })
 
@@ -893,7 +1521,7 @@ jobs:
                       })
                   })
 
-                  root.addView(makeActionButton("✨ Test Island Around Your Notch Now", 0xFF059669.toInt()) {
+                  root.addView(makeActionButton("✨ Test Island Around Your Notch", 0xFF059669.toInt()) {
                       if (!isAccessibilityEnabled()) {
                           Toast.makeText(this, "Enable Step 1 (Accessibility) first!", Toast.LENGTH_SHORT).show()
                       } else {
@@ -968,11 +1596,22 @@ jobs:
                   card.addView(lpRow)
 
                   card.addView(Switch(this).apply {
+                      text = "Always-On Notch Hold (Torch/Snap even when idle)"
+                      textSize = 12.5f
+                      setTextColor(0xFFE4E4E7.toInt())
+                      isChecked = IslandPrefs.isAlwaysNotchTouch(this@MainActivity)
+                      setPadding(0, dp(14), 0, dp(4))
+                      setOnCheckedChangeListener { _, checked ->
+                          IslandPrefs.setAlwaysNotchTouch(this@MainActivity, checked)
+                      }
+                  })
+
+                  card.addView(Switch(this).apply {
                       text = "Smart Auto-Hide in Landscape / Games"
-                      textSize = 13f
+                      textSize = 12.5f
                       setTextColor(0xFFE4E4E7.toInt())
                       isChecked = IslandPrefs.isAutoHideLandscape(this@MainActivity)
-                      setPadding(0, dp(14), 0, 0)
+                      setPadding(0, dp(10), 0, 0)
                       setOnCheckedChangeListener { _, checked ->
                           IslandPrefs.setAutoHideLandscape(this@MainActivity, checked)
                       }
@@ -986,19 +1625,32 @@ jobs:
               override fun onResume() {
                   super.onResume()
                   val a11yOk = isAccessibilityEnabled()
-                  val notifOk = isNotificationAccessEnabled()
+                  val notifPermOk = isNotificationAccessEnabled()
+                  val bridgeLive = IslandBus.isBridgeConnected
+
                   statusA11y.text = if (a11yOk) "✅ Teardrop Overlay: ACTIVE" else "❌ Teardrop Overlay: OFF (Tap Step 1)"
                   statusA11y.setTextColor(if (a11yOk) 0xFF34D399.toInt() else 0xFFF87171.toInt())
-                  statusNotif.text = if (notifOk) "✅ Notification Bridge: ACTIVE" else "❌ Notification Bridge: OFF (Tap Step 2)"
-                  statusNotif.setTextColor(if (notifOk) 0xFF34D399.toInt() else 0xFFFBBF24.toInt())
+
+                  statusNotif.text = when {
+                      notifPermOk && bridgeLive -> "✅ Live Bridge (Music/WhatsApp/OTP): CONNECTED"
+                      notifPermOk -> "⚠️ Notification Access ON — toggle Step 2 OFF & ON once to bind"
+                      else -> "❌ Live Bridge: OFF (Tap Step 2)"
+                  }
+                  statusNotif.setTextColor(
+                      when {
+                          notifPermOk && bridgeLive -> 0xFF34D399.toInt()
+                          notifPermOk -> 0xFFFBBF24.toInt()
+                          else -> 0xFFF87171.toInt()
+                      }
+                  )
+                  statusLiveLog.text = "Last event: ${IslandBus.lastEventSummary}"
               }
 
               private fun fireSampleEvent() {
                   val samples = listOf(
-                      IslandEvent("🔐 OTP", "482910", 0xFF34D399.toInt(), 8000L, "482910", "Tap island once to copy OTP!"),
-                      IslandEvent("🎵 Music", "Midnight", 0xFFF43F5E.toInt(), 7000L, null, "Midnight Halo — Funtouch Lo-Fi"),
-                      IslandEvent("↱ 200m", "12 min", 0xFF38BDF8.toInt(), 7000L, null, "Keep right toward Eastern Express Hwy"),
-                      IslandEvent("⚡ 18W", "85%", 0xFF34D399.toInt(), 6000L, null, "Vivo 18W FlashCharge • 5000mAh")
+                      IslandEvent("test_otp", EventKind.OTP, "🔐 OTP", "482910", 0xFF34D399.toInt(), "HDFC Bank UPI", "Tap pill once to copy OTP", false, 8000L, "482910"),
+                      IslandEvent("test_msg", EventKind.NOTIFICATION, "💬 WhatsApp", "Chai in 5m?", 0xFF34D399.toInt(), "Riya Patel", "Hey! Coming down for chai in 5 mins?", false, 6000L),
+                      IslandEvent("test_dl", EventKind.DOWNLOAD, "⬇️ APK", "68%", 0xFFA78BFA.toInt(), "System_Update.apk", "4.6 MB/s • Chrome", false, 6000L, progressPct = 68)
                   )
                   IslandBus.dispatch(samples[testStep % samples.size])
                   testStep++
@@ -1027,7 +1679,7 @@ jobs:
               }
 
               private fun makeStatusRow(): TextView = TextView(this).apply {
-                  textSize = 13f
+                  textSize = 12.5f
                   typeface = Typeface.DEFAULT_BOLD
                   setPadding(dp(12), dp(8), dp(12), dp(8))
                   background = roundedBg(0xFF141724.toInt(), 12)
@@ -1040,7 +1692,7 @@ jobs:
               private fun makeActionButton(label: String, bgColor: Int, onClick: () -> Unit): Button =
                   Button(this).apply {
                       text = label
-                      textSize = 13.5f
+                      textSize = 13f
                       isAllCaps = false
                       typeface = Typeface.DEFAULT_BOLD
                       setTextColor(Color.WHITE)
