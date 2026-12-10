@@ -19,7 +19,7 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Create Ultra-Lite Vivo Y16 Android 12 Project
+      - name: Create Vivo Y16 iPhone-Grade Ultra-Lite Android 12 Project (v3.0)
         run: |
           mkdir -p app/src/main/java/com/y16/teardropisland
           mkdir -p app/src/main/res/xml
@@ -72,8 +72,8 @@ jobs:
                   applicationId = "com.y16.teardropisland"
                   minSdk = 30
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0-y16-lite"
+                  versionCode = 4
+                  versionName = "3.0-iphone-y16"
               }
 
               buildTypes {
@@ -103,7 +103,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">Y16 Teardrop Island</string>
-              <string name="service_desc">Ultra-Lite Teardrop Dynamic Island for Vivo Y16 (0% idle CPU).</string>
+              <string name="service_desc">iPhone-style Ultra-Lite Dynamic Island for Vivo Y16 (0% idle CPU).</string>
           </resources>
           EOF_STRINGS
 
@@ -115,10 +115,10 @@ jobs:
               android:viewportWidth="48"
               android:viewportHeight="48">
               <path android:fillColor="#090B12" android:pathData="M0,0h48v48h-48z" />
-              <path android:fillColor="#4F46E5" android:pathData="M8,16C8,12.69 10.69,10 14,10L34,10C37.31,10 40,12.69 40,16L40,26C40,29.31 37.31,32 34,32L14,32C10.69,32 8,29.31 8,26Z" />
-              <path android:fillColor="#000000" android:pathData="M24,17m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
-              <path android:fillColor="#34D399" android:pathData="M14,21m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
-              <path android:fillColor="#38BDF8" android:pathData="M34,21m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
+              <path android:fillColor="#000000" android:strokeColor="#3F3F46" android:strokeWidth="1.5" android:pathData="M7,16C7,12.13 10.13,9 14,9L34,9C37.87,9 41,12.13 41,16L41,28C41,31.87 37.87,35 34,35L14,35C10.13,35 7,31.87 7,28Z" />
+              <path android:fillColor="#18181B" android:pathData="M24,18m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+              <path android:fillColor="#34D399" android:pathData="M14,22m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+              <path android:fillColor="#F43F5E" android:pathData="M32,19h2v6h-2zM35,17h2v10h-2z" />
           </vector>
           EOF_ICON
 
@@ -135,7 +135,21 @@ jobs:
 
           cat << 'EOF_MANIFEST' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+
+              <!-- Allow resolving real app names & icons of playing media apps on Android 12+ -->
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+                  tools:ignore="QueryAllPackagesPermission" />
+
+              <!-- Android 12+ Nearby Devices permissions for TWS L/R/Case Battery (NO Location needed!) -->
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission
+                  android:name="android.permission.BLUETOOTH_SCAN"
+                  android:usesPermissionFlags="neverForLocation"
+                  tools:targetApi="s" />
 
               <application
                   android:allowBackup="false"
@@ -166,9 +180,11 @@ jobs:
                           android:resource="@xml/accessibility_lite_config" />
                   </service>
 
+                  <!-- exported=true is REQUIRED on Android 12+ so the OS can bind NotificationListenerService -->
                   <service
                       android:name=".IslandDataBridge"
-                      android:exported="false"
+                      android:exported="true"
+                      android:label="@string/app_name"
                       android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
                       <intent-filter>
                           <action android:name="android.service.notification.NotificationListenerService" />
@@ -182,28 +198,157 @@ jobs:
           cat << 'EOF_BUS' > app/src/main/java/com/y16/teardropisland/IslandBus.kt
           package com.y16.teardropisland
 
+          import android.app.PendingIntent
           import android.content.Context
+          import android.graphics.Bitmap
+          import android.os.SystemClock
+
+          enum class EventKind {
+              MUSIC, NOTIFICATION, OTP, DOWNLOAD, NAV, CALL, TWS, SYSTEM
+          }
+
+          data class MediaPlaybackInfo(
+              val appName: String,
+              val packageName: String,
+              val durationMs: Long,
+              val basePositionMs: Long,
+              val lastUpdateRealtimeMs: Long,
+              val playbackSpeed: Float,
+              val isPlaying: Boolean,
+              val appIcon: Bitmap? = null
+          ) {
+              fun currentPositionMs(): Long {
+                  if (durationMs <= 0L) return basePositionMs.coerceAtLeast(0L)
+                  val pos = if (isPlaying && playbackSpeed > 0f && lastUpdateRealtimeMs > 0L) {
+                      val delta = (SystemClock.elapsedRealtime() - lastUpdateRealtimeMs).coerceAtLeast(0L)
+                      basePositionMs + (delta * playbackSpeed).toLong()
+                  } else {
+                      basePositionMs
+                  }
+                  return pos.coerceIn(0L, durationMs)
+              }
+          }
+
+          data class TwsBatteryInfo(
+              val deviceName: String,
+              val leftPct: Int = -1,
+              val rightPct: Int = -1,
+              val casePct: Int = -1,
+              val leftCharging: Boolean = false,
+              val rightCharging: Boolean = false,
+              val caseCharging: Boolean = false,
+              val isIndividual: Boolean = false,
+              val source: String = "Bluetooth"
+          ) {
+              fun toIslandEvent(autoHideMs: Long = 6500L): IslandEvent {
+                  val lBolt = if (leftCharging) "⚡" else ""
+                  val rBolt = if (rightCharging) "⚡" else ""
+                  val leftWing = when {
+                      leftPct in 0..100 -> "🎧 ${lBolt}L:$leftPct%"
+                      rightPct in 0..100 -> "🎧 L:--"
+                      else -> "🎧 TWS"
+                  }
+                  val rightWing = when {
+                      isIndividual && rightPct in 0..100 -> "${rBolt}R:$rightPct%"
+                      isIndividual -> "R:--"
+                      rightPct in 0..100 -> "Synced"
+                      else -> "Connected"
+                  }
+                  val modeLabel = if (isIndividual) {
+                      "Individual L/R • $source"
+                  } else {
+                      "Combined Battery • $source"
+                  }
+                  val accentColor = when {
+                      (leftPct in 0..20) || (rightPct in 0..20) -> 0xFFF43F5E.toInt()
+                      (leftPct in 21..45) || (rightPct in 21..45) -> 0xFFF59E0B.toInt()
+                      else -> 0xFF38BDF8.toInt()
+                  }
+                  return IslandEvent(
+                      id = "tws_battery",
+                      kind = EventKind.TWS,
+                      left = leftWing,
+                      right = rightWing,
+                      accent = accentColor,
+                      title = deviceName.ifBlank { "TWS Earbuds" },
+                      subtitle = modeLabel,
+                      isOngoing = false,
+                      autoHideMs = autoHideMs,
+                      twsBattery = this
+                  )
+              }
+          }
 
           data class IslandEvent(
+              val id: String,
+              val kind: EventKind,
               val left: String,
               val right: String,
               val accent: Int,
+              val title: String = "",
+              val subtitle: String = "",
+              val isOngoing: Boolean = false,
               val autoHideMs: Long = 0L,
               val clickCopyText: String? = null,
-              val expandedSub: String = ""
+              val contentIntent: PendingIntent? = null,
+              val notifKey: String? = null,
+              val iconBitmap: Bitmap? = null,
+              val isPlaying: Boolean = false,
+              val progressPct: Int = -1,
+              val twsBattery: TwsBatteryInfo? = null,
+              val mediaInfo: MediaPlaybackInfo? = null
           )
 
           object IslandBus {
               var onEvent: ((IslandEvent) -> Unit)? = null
-              var onDismiss: (() -> Unit)? = null
+              var onRemoveOngoing: ((String) -> Unit)? = null
               var onConfigChanged: (() -> Unit)? = null
+              var onMediaAction: ((String) -> Unit)? = null
+              var onMediaSeek: ((Long) -> Unit)? = null
+              var onDismissNotif: ((String) -> Unit)? = null
+              var onRequestTwsCheck: ((Boolean) -> Unit)? = null
+              var onScanNotifsForTws: (() -> TwsBatteryInfo?)? = null
+
+              var isOverlayConnected: Boolean = false
+              var isBridgeConnected: Boolean = false
+              var lastEventSummary: String = "Waiting for live music, TWS or notification..."
+              var lastTwsInfo: TwsBatteryInfo? = null
+              var bufferedOngoing: IslandEvent? = null
 
               fun dispatch(event: IslandEvent) {
+                  lastEventSummary = "${event.left} ${event.right} • ${event.title.ifBlank { event.subtitle }}".trim()
+                  if (event.twsBattery != null) {
+                      lastTwsInfo = event.twsBattery
+                  }
+                  if (event.isOngoing) {
+                      bufferedOngoing = event
+                  }
                   onEvent?.invoke(event)
               }
 
-              fun dismiss() {
-                  onDismiss?.invoke()
+              fun removeOngoing(id: String) {
+                  if (bufferedOngoing?.id == id) {
+                      bufferedOngoing = null
+                  }
+                  onRemoveOngoing?.invoke(id)
+              }
+
+              fun mediaAction(action: String) {
+                  onMediaAction?.invoke(action)
+              }
+
+              fun seekMedia(positionMs: Long) {
+                  onMediaSeek?.invoke(positionMs)
+              }
+
+              fun dismissNotification(key: String?) {
+                  if (!key.isNullOrEmpty()) {
+                      onDismissNotif?.invoke(key)
+                  }
+              }
+
+              fun requestTwsCheck(userTriggered: Boolean) {
+                  onRequestTwsCheck?.invoke(userTriggered)
               }
           }
 
@@ -216,6 +361,15 @@ jobs:
               fun setIdleWidthDp(ctx: Context, value: Int) {
                   ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                       .edit().putInt("idle_w", value).apply()
+                  IslandBus.onConfigChanged?.invoke()
+              }
+
+              fun isFloatingStyle(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getBoolean("floating_style", false)
+
+              fun setFloatingStyle(ctx: Context, floating: Boolean) {
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .edit().putBoolean("floating_style", floating).apply()
                   IslandBus.onConfigChanged?.invoke()
               }
 
@@ -237,8 +391,366 @@ jobs:
                       .edit().putBoolean("auto_hide_land", enabled).apply()
                   IslandBus.onConfigChanged?.invoke()
               }
+
+              fun isAlwaysNotchTouch(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .getBoolean("always_notch_touch", false)
+
+              fun setAlwaysNotchTouch(ctx: Context, enabled: Boolean) {
+                  ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .edit().putBoolean("always_notch_touch", enabled).apply()
+                  IslandBus.onConfigChanged?.invoke()
+              }
           }
           EOF_BUS
+
+          cat << 'EOF_TWS' > app/src/main/java/com/y16/teardropisland/TwsBatteryReader.kt
+          package com.y16.teardropisland
+
+          import android.Manifest
+          import android.bluetooth.BluetoothAdapter
+          import android.bluetooth.BluetoothClass
+          import android.bluetooth.BluetoothDevice
+          import android.bluetooth.BluetoothManager
+          import android.bluetooth.le.BluetoothLeScanner
+          import android.bluetooth.le.ScanCallback
+          import android.bluetooth.le.ScanResult
+          import android.bluetooth.le.ScanSettings
+          import android.content.Context
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.ParcelUuid
+
+          class TwsBatteryReader(private val context: Context) {
+
+              private val handler = Handler(Looper.getMainLooper())
+              private val fastPairUuid = ParcelUuid.fromString("0000FE2C-0000-1000-8000-00805F9B34FB")
+
+              private var activeScanner: BluetoothLeScanner? = null
+              private var isScanning = false
+              private var currentCallback: ((TwsBatteryInfo) -> Unit)? = null
+              private var activeDeviceName: String = "TWS Earbuds"
+
+              private val stopScanRunnable = Runnable { stopBleBurst() }
+
+              private val bleCallback = object : ScanCallback() {
+                  override fun onScanResult(callbackType: Int, result: ScanResult) {
+                      if (result.rssi < -76) return
+                      val record = result.scanRecord ?: return
+
+                      val appleData = record.getManufacturerSpecificData(0x004C)
+                      if (appleData != null) {
+                          parseAppleContinuity(appleData, activeDeviceName)?.let { info ->
+                              stopBleBurst()
+                              currentCallback?.invoke(info)
+                              return
+                          }
+                      }
+
+                      val fpData = record.getServiceData(fastPairUuid)
+                      if (fpData != null) {
+                          parseFastPairBattery(fpData, activeDeviceName)?.let { info ->
+                              stopBleBurst()
+                              currentCallback?.invoke(info)
+                              return
+                          }
+                      }
+                  }
+              }
+
+              companion object {
+                  fun hasConnectPermission(ctx: Context): Boolean {
+                      return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+                              PackageManager.PERMISSION_GRANTED
+                      } else true
+                  }
+
+                  fun hasScanPermission(ctx: Context): Boolean {
+                      return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) ==
+                              PackageManager.PERMISSION_GRANTED
+                      } else true
+                  }
+              }
+
+              fun readConnectedTws(
+                  allowBleBurst: Boolean,
+                  hfpOverridePct: Int = -1,
+                  fallbackName: String? = null,
+                  onFound: (TwsBatteryInfo) -> Unit,
+                  onNotConnected: (() -> Unit)? = null
+              ) {
+                  val notifInfo = IslandBus.onScanNotifsForTws?.invoke()
+                  if (notifInfo != null && notifInfo.isIndividual) {
+                      onFound(notifInfo)
+                      return
+                  }
+
+                  if (!hasConnectPermission(context)) {
+                      if (notifInfo != null) {
+                          onFound(notifInfo)
+                      } else {
+                          onNotConnected?.invoke()
+                      }
+                      return
+                  }
+
+                  val adapter = getBluetoothAdapter()
+                  val connectedDev = findConnectedAudioDevice(adapter)
+                  val devName = safeDeviceName(connectedDev) ?: fallbackName ?: notifInfo?.deviceName ?: "TWS Earbuds"
+                  activeDeviceName = devName
+
+                  if (connectedDev == null && hfpOverridePct < 0 && fallbackName == null) {
+                      if (allowBleBurst && adapter?.isEnabled == true && hasScanPermission(context)) {
+                          startBleBurst(adapter, onFound)
+                      }
+                      onNotConnected?.invoke()
+                      return
+                  }
+
+                  val metaInfo = connectedDev?.let { tryReadMetadataBattery(it, devName) }
+                  if (metaInfo != null) {
+                      onFound(metaInfo)
+                      return
+                  }
+
+                  val hfpPct = if (hfpOverridePct in 0..100) {
+                      hfpOverridePct
+                  } else {
+                      connectedDev?.let { readHfpBatteryLevel(it) } ?: -1
+                  }
+
+                  val cached = IslandBus.lastTwsInfo
+                  if (cached != null && cached.isIndividual && cached.deviceName.equals(devName, true)) {
+                      onFound(cached)
+                  } else if (hfpPct in 0..100) {
+                      onFound(
+                          TwsBatteryInfo(
+                              deviceName = devName,
+                              leftPct = hfpPct,
+                              rightPct = hfpPct,
+                              casePct = -1,
+                              isIndividual = false,
+                              source = "Bluetooth HFP"
+                          )
+                      )
+                  } else {
+                      onFound(
+                          TwsBatteryInfo(
+                              deviceName = devName,
+                              leftPct = -1,
+                              rightPct = -1,
+                              casePct = -1,
+                              isIndividual = false,
+                              source = "Scanning L/R..."
+                          )
+                      )
+                  }
+
+                  if (allowBleBurst && adapter?.isEnabled == true && hasScanPermission(context)) {
+                      startBleBurst(adapter, onFound)
+                  }
+              }
+
+              @Suppress("MissingPermission")
+              private fun startBleBurst(adapter: BluetoothAdapter, onFound: (TwsBatteryInfo) -> Unit) {
+                  stopBleBurst()
+                  currentCallback = onFound
+                  try {
+                      val scanner = adapter.bluetoothLeScanner ?: return
+                      val settings = ScanSettings.Builder()
+                          .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                          .build()
+                      activeScanner = scanner
+                      isScanning = true
+                      scanner.startScan(null, settings, bleCallback)
+                      handler.postDelayed(stopScanRunnable, 4200L)
+                  } catch (_: Exception) {
+                      isScanning = false
+                  }
+              }
+
+              @Suppress("MissingPermission")
+              fun stopBleBurst() {
+                  handler.removeCallbacks(stopScanRunnable)
+                  if (!isScanning) return
+                  isScanning = false
+                  try {
+                      activeScanner?.stopScan(bleCallback)
+                  } catch (_: Exception) {}
+                  activeScanner = null
+              }
+
+              private fun getBluetoothAdapter(): BluetoothAdapter? {
+                  return try {
+                      val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                      bm?.adapter
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              @Suppress("MissingPermission")
+              private fun findConnectedAudioDevice(adapter: BluetoothAdapter?): BluetoothDevice? {
+                  if (adapter == null || !adapter.isEnabled) return null
+                  val bonded = try { adapter.bondedDevices } catch (_: Exception) { null } ?: return null
+                  var fallbackConnected: BluetoothDevice? = null
+                  for (dev in bonded) {
+                      if (!isDeviceConnected(dev)) continue
+                      val major = try { dev.bluetoothClass?.majorDeviceClass } catch (_: Exception) { -1 }
+                      if (major == BluetoothClass.Device.Major.AUDIO_VIDEO) {
+                          return dev
+                      }
+                      if (fallbackConnected == null) fallbackConnected = dev
+                  }
+                  return fallbackConnected
+              }
+
+              private fun isDeviceConnected(device: BluetoothDevice): Boolean {
+                  return try {
+                      val m = device.javaClass.getMethod("isConnected")
+                      (m.invoke(device) as? Boolean) == true
+                  } catch (_: Throwable) {
+                      false
+                  }
+              }
+
+              private fun readHfpBatteryLevel(device: BluetoothDevice): Int {
+                  return try {
+                      val m = device.javaClass.getMethod("getBatteryLevel")
+                      val v = (m.invoke(device) as? Int) ?: -1
+                      if (v in 0..100) v else -1
+                  } catch (_: Throwable) {
+                      -1
+                  }
+              }
+
+              private fun tryReadMetadataBattery(device: BluetoothDevice, name: String): TwsBatteryInfo? {
+                  return try {
+                      val m = device.javaClass.getMethod("getMetadata", Int::class.javaPrimitiveType)
+                      fun readInt(key: Int): Int {
+                          val bytes = m.invoke(device, key) as? ByteArray ?: return -1
+                          return String(bytes).trim().toIntOrNull()?.takeIf { it in 0..100 } ?: -1
+                      }
+                      fun readBool(key: Int): Boolean {
+                          val bytes = m.invoke(device, key) as? ByteArray ?: return false
+                          return String(bytes).trim().equals("true", ignoreCase = true)
+                      }
+                      val left = readInt(10)
+                      val right = readInt(11)
+                      val casePct = readInt(12)
+                      if (left in 0..100 || right in 0..100) {
+                          TwsBatteryInfo(
+                              deviceName = name,
+                              leftPct = left,
+                              rightPct = right,
+                              casePct = casePct,
+                              leftCharging = readBool(13),
+                              rightCharging = readBool(14),
+                              caseCharging = readBool(15),
+                              isIndividual = true,
+                              source = "Android Fast Pair"
+                          )
+                      } else null
+                  } catch (_: Throwable) {
+                      null
+                  }
+              }
+
+              @Suppress("MissingPermission")
+              private fun safeDeviceName(device: BluetoothDevice?): String? {
+                  if (device == null) return null
+                  return try {
+                      device.name?.takeIf { it.isNotBlank() }
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              private fun parseAppleContinuity(data: ByteArray, fallbackName: String): TwsBatteryInfo? {
+                  if (data.size < 10) return null
+                  if ((data[0].toInt() and 0xFF) != 0x07) return null
+
+                  val flipped = (data[5].toInt() and 0x20) == 0
+                  val b6 = data[6].toInt() and 0xFF
+                  val hi = (b6 shr 4) and 0x0F
+                  val lo = b6 and 0x0F
+
+                  val rawL = if (flipped) lo else hi
+                  val rawR = if (flipped) hi else lo
+                  val leftPct = if (rawL in 0..10) rawL * 10 else -1
+                  val rightPct = if (rawR in 0..10) rawR * 10 else -1
+
+                  val b7 = data[7].toInt() and 0xFF
+                  val rawCase = b7 and 0x0F
+                  val casePct = if (rawCase in 0..10) rawCase * 10 else -1
+
+                  val chg = (b7 shr 4) and 0x0F
+                  val chgA = (chg and 0x01) != 0
+                  val chgB = (chg and 0x02) != 0
+                  val chgCase = (chg and 0x04) != 0
+                  val chgL = if (flipped) chgA else chgB
+                  val chgR = if (flipped) chgB else chgA
+
+                  if (leftPct < 0 && rightPct < 0) return null
+
+                  return TwsBatteryInfo(
+                      deviceName = fallbackName,
+                      leftPct = leftPct,
+                      rightPct = rightPct,
+                      casePct = casePct,
+                      leftCharging = chgL,
+                      rightCharging = chgR,
+                      caseCharging = chgCase,
+                      isIndividual = true,
+                      source = "BLE Direct"
+                  )
+              }
+
+              private fun parseFastPairBattery(data: ByteArray, fallbackName: String): TwsBatteryInfo? {
+                  if (data.size < 5) return null
+                  val flags = data[0].toInt() and 0xFF
+                  if ((flags and 0xF0) != 0) return null
+
+                  var pos = 1
+                  while (pos < data.size) {
+                      val hdr = data[pos].toInt() and 0xFF
+                      val fieldLen = (hdr shr 4) and 0x0F
+                      val fieldType = hdr and 0x0F
+                      if (pos + 1 + fieldLen > data.size) break
+
+                      if ((fieldType == 0x03 || fieldType == 0x04) && fieldLen == 3) {
+                          val lb = data[pos + 1].toInt() and 0xFF
+                          val rb = data[pos + 2].toInt() and 0xFF
+                          val cb = data[pos + 3].toInt() and 0xFF
+
+                          val leftPct = (lb and 0x7F).let { if (it in 0..100) it else -1 }
+                          val rightPct = (rb and 0x7F).let { if (it in 0..100) it else -1 }
+                          val casePct = (cb and 0x7F).let { if (it in 0..100) it else -1 }
+
+                          if (leftPct in 0..100 || rightPct in 0..100) {
+                              return TwsBatteryInfo(
+                                  deviceName = fallbackName,
+                                  leftPct = leftPct,
+                                  rightPct = rightPct,
+                                  casePct = casePct,
+                                  leftCharging = (lb and 0x80) != 0,
+                                  rightCharging = (rb and 0x80) != 0,
+                                  caseCharging = (cb and 0x80) != 0,
+                                  isIndividual = true,
+                                  source = "Fast Pair BLE"
+                              )
+                          }
+                      }
+                      pos += 1 + fieldLen
+                  }
+                  return null
+              }
+          }
+          EOF_TWS
 
           cat << 'EOF_SERVICE' > app/src/main/java/com/y16/teardropisland/TeardropIslandService.kt
           package com.y16.teardropisland
@@ -247,88 +759,227 @@ jobs:
           import android.animation.Animator
           import android.animation.AnimatorListenerAdapter
           import android.animation.ValueAnimator
+          import android.bluetooth.BluetoothDevice
           import android.content.*
           import android.content.res.Configuration
           import android.graphics.*
           import android.hardware.camera2.CameraManager
+          import android.hardware.display.DisplayManager
+          import android.media.AudioDeviceCallback
+          import android.media.AudioDeviceInfo
+          import android.media.AudioManager
           import android.os.BatteryManager
           import android.os.Build
           import android.os.Handler
           import android.os.Looper
+          import android.os.SystemClock
+          import android.text.TextPaint
+          import android.text.TextUtils
           import android.view.*
           import android.view.accessibility.AccessibilityEvent
           import android.view.animation.DecelerateInterpolator
+          import android.view.animation.OvershootInterpolator
           import android.widget.Toast
 
           class TeardropIslandService : AccessibilityService() {
 
               private lateinit var wm: WindowManager
+              private lateinit var dm: DisplayManager
               private lateinit var lp: WindowManager.LayoutParams
-              private lateinit var islandView: LiteTeardropView
+              private lateinit var islandView: IphoneTeardropView
+              private lateinit var audioManager: AudioManager
+              private lateinit var twsReader: TwsBatteryReader
               private val mainHandler = Handler(Looper.getMainLooper())
 
               private var isScreenOn = true
-              private var hasActiveEvent = false
               private var torchOn = false
-              private var currentEvent: IslandEvent? = null
+              private var ignoreInitialRinger = true
+              private var ignoreInitialAudio = true
 
-              private val hideRunnable = Runnable {
-                  dismissToSleep()
+              private var ongoingEvent: IslandEvent? = null
+              private var transientEvent: IslandEvent? = null
+
+              private val hideTransientRunnable = Runnable {
+                  transientEvent = null
+                  syncDisplayedEvent(animateIfIdle = true)
+              }
+
+              // Bulletproof Android 12 landscape rotation listener (catches YouTube / BGMI / Games immediately)
+              private val displayListener = object : DisplayManager.DisplayListener {
+                  override fun onDisplayAdded(displayId: Int) {}
+                  override fun onDisplayRemoved(displayId: Int) {}
+                  override fun onDisplayChanged(displayId: Int) {
+                      if (displayId == Display.DEFAULT_DISPLAY) {
+                          syncDisplayedEvent(animateIfIdle = false)
+                      }
+                  }
+              }
+
+              private val audioDeviceCallback = object : AudioDeviceCallback() {
+                  override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                      if (ignoreInitialAudio || !isScreenOn) return
+                      val headset = addedDevices.firstOrNull { isPersonalAudioDevice(it.type) } ?: return
+                      val rawName = headset.productName?.toString()?.trim().orEmpty()
+                      val label = if (rawName.isNotBlank() && !rawName.equals(Build.MODEL, true)) {
+                          rawName
+                      } else {
+                          "TWS Earbuds"
+                      }
+                      val isBt = headset.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                          (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                              headset.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+
+                      if (isBt) {
+                          triggerTwsCheck(userTriggered = false, fallbackName = label)
+                      } else {
+                          showEvent(
+                              IslandEvent(
+                                  id = "audio_connect",
+                                  kind = EventKind.SYSTEM,
+                                  left = "🎧 Wired",
+                                  right = label.take(10),
+                                  accent = 0xFF38BDF8.toInt(),
+                                  title = label,
+                                  subtitle = "Wired audio device connected",
+                                  isOngoing = false,
+                                  autoHideMs = 4000L
+                              )
+                          )
+                      }
+                  }
               }
 
               private val systemReceiver = object : BroadcastReceiver() {
+                  @Suppress("DEPRECATION")
                   override fun onReceive(context: Context, intent: Intent) {
                       when (intent.action) {
                           Intent.ACTION_SCREEN_OFF -> {
                               isScreenOn = false
+                              twsReader.stopBleBurst()
                               islandView.pauseAndSleep()
-                              setWindowVisible(false)
+                              applyWindowStatePx(visible = false, touchable = false, wPx = dp(76), hPx = dp(28))
                           }
                           Intent.ACTION_SCREEN_ON -> {
                               isScreenOn = true
-                              if (hasActiveEvent && !shouldHideForLandscape()) {
-                                  setWindowVisible(true)
-                              }
+                              syncDisplayedEvent(animateIfIdle = false)
                           }
                           Intent.ACTION_POWER_CONNECTED -> {
                               val pct = readBatteryPct()
                               showEvent(
                                   IslandEvent(
-                                      left = "⚡ 18W",
+                                      id = "charge",
+                                      kind = EventKind.SYSTEM,
+                                      left = "⚡ Charging",
                                       right = "$pct%",
                                       accent = 0xFF34D399.toInt(),
+                                      title = "Vivo FlashCharge • $pct%",
+                                      subtitle = "5000mAh Battery charging",
+                                      isOngoing = false,
                                       autoHideMs = 4500L,
-                                      expandedSub = "Vivo FlashCharge Active • $pct% battery"
+                                      progressPct = pct
                                   )
                               )
                           }
                           Intent.ACTION_POWER_DISCONNECTED -> {
-                              if (currentEvent?.left?.startsWith("⚡") == true) {
-                                  dismissToSleep()
+                              if (transientEvent?.id == "charge") {
+                                  transientEvent = null
+                                  syncDisplayedEvent(animateIfIdle = true)
                               }
+                          }
+                          BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                              if (!isScreenOn) return
+                              mainHandler.postDelayed({
+                                  triggerTwsCheck(userTriggered = false)
+                              }, 900L)
+                          }
+                          BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                              IslandBus.lastTwsInfo = null
+                              twsReader.stopBleBurst()
+                          }
+                          "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED" -> {
+                              if (!isScreenOn) return
+                              val pct = intent.getIntExtra("android.bluetooth.device.extra.BATTERY_LEVEL", -1)
+                              if (pct in 0..100) {
+                                  val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                                  val name = if (TwsBatteryReader.hasConnectPermission(context)) {
+                                      try { dev?.name } catch (_: Exception) { null }
+                                  } else null
+                                  triggerTwsCheck(
+                                      userTriggered = false,
+                                      hfpOverridePct = pct,
+                                      fallbackName = name,
+                                      allowBle = false
+                                  )
+                              }
+                          }
+                          AudioManager.RINGER_MODE_CHANGED_ACTION -> {
+                              if (ignoreInitialRinger) {
+                                  ignoreInitialRinger = false
+                                  return
+                              }
+                              val mode = intent.getIntExtra(
+                                  AudioManager.EXTRA_RINGER_MODE,
+                                  AudioManager.RINGER_MODE_NORMAL
+                              )
+                              val (left, right, accent, title) = when (mode) {
+                                  AudioManager.RINGER_MODE_SILENT ->
+                                      Quad("🔕", "Silent", 0xFFF43F5E.toInt(), "Silent Mode")
+                                  AudioManager.RINGER_MODE_VIBRATE ->
+                                      Quad("📳", "Vibrate", 0xFFF59E0B.toInt(), "Vibrate Mode")
+                                  else ->
+                                      Quad("🔔", "Ring", 0xFF34D399.toInt(), "Ring Mode")
+                              }
+                              showEvent(
+                                  IslandEvent(
+                                      id = "ringer",
+                                      kind = EventKind.SYSTEM,
+                                      left = left,
+                                      right = right,
+                                      accent = accent,
+                                      title = title,
+                                      subtitle = "Funtouch OS Sound Profile",
+                                      isOngoing = false,
+                                      autoHideMs = 2600L
+                                  )
+                              )
                           }
                       }
                   }
               }
 
+              private data class Quad(val a: String, val b: String, val c: Int, val d: String)
+
               override fun onServiceConnected() {
                   super.onServiceConnected()
+                  IslandBus.isOverlayConnected = true
                   wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                  islandView = LiteTeardropView(
+                  dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                  audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  twsReader = TwsBatteryReader(this)
+
+                  islandView = IphoneTeardropView(
                       context = this,
-                      onTap = { handleTap() },
-                      onSwipeUp = { dismissToSleep() },
-                      onLongPress = { performLongPressUtility() }
+                      screenWidthProvider = { portraitScreenWidthPx() },
+                      onAction = { action -> handleViewAction(action) },
+                      onSeek = { targetMs -> handleMediaSeek(targetMs) },
+                      onSwipeUp = { handleSwipeUp() },
+                      onLongPress = { performLongPressUtility() },
+                      onOutsideTap = {
+                          if (islandView.isExpanded) {
+                              collapseExpandedToCompact()
+                          }
+                      }
                   )
 
                   lp = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT,
-                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      dp(84),
+                      dp(34),
                       WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                          WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -340,13 +991,28 @@ jobs:
 
                   islandView.visibility = View.GONE
                   wm.addView(islandView, lp)
+                  dm.registerDisplayListener(displayListener, mainHandler)
 
                   IslandBus.onEvent = { ev -> mainHandler.post { showEvent(ev) } }
-                  IslandBus.onDismiss = { mainHandler.post { dismissToSleep() } }
+                  IslandBus.onRemoveOngoing = { id ->
+                      mainHandler.post {
+                          if (ongoingEvent?.id == id) {
+                              ongoingEvent = null
+                              if (transientEvent == null) {
+                                  syncDisplayedEvent(animateIfIdle = true)
+                              }
+                          }
+                      }
+                  }
                   IslandBus.onConfigChanged = {
                       mainHandler.post {
                           islandView.reloadCalibration()
-                          if (shouldHideForLandscape()) setWindowVisible(false)
+                          syncDisplayedEvent(animateIfIdle = false)
+                      }
+                  }
+                  IslandBus.onRequestTwsCheck = { userTriggered ->
+                      mainHandler.post {
+                          triggerTwsCheck(userTriggered = userTriggered)
                       }
                   }
 
@@ -355,6 +1021,10 @@ jobs:
                       addAction(Intent.ACTION_SCREEN_ON)
                       addAction(Intent.ACTION_POWER_CONNECTED)
                       addAction(Intent.ACTION_POWER_DISCONNECTED)
+                      addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+                      addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+                      addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                      addAction("android.bluetooth.device.action.BATTERY_LEVEL_CHANGED")
                   }
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                       registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED)
@@ -362,47 +1032,267 @@ jobs:
                       @Suppress("UnspecifiedRegisterReceiverFlag")
                       registerReceiver(systemReceiver, filter)
                   }
+
+                  audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+                  mainHandler.postDelayed({ ignoreInitialAudio = false }, 1200L)
+
+                  IslandBus.bufferedOngoing?.let { showEvent(it) } ?: syncDisplayedEvent(false)
+              }
+
+              private fun portraitScreenWidthPx(): Int {
+                  return try {
+                      val b = wm.currentWindowMetrics.bounds
+                      minOf(b.width(), b.height()).coerceAtLeast(dp(320))
+                  } catch (_: Exception) {
+                      minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                          .coerceAtLeast(dp(320))
+                  }
+              }
+
+              private fun isDeviceInLandscape(): Boolean {
+                  try {
+                      val b = wm.currentWindowMetrics.bounds
+                      if (b.width() > b.height()) return true
+                  } catch (_: Exception) {}
+                  try {
+                      val rot = dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                      if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) return true
+                  } catch (_: Exception) {}
+                  return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
               }
 
               private fun shouldHideForLandscape(): Boolean {
-                  return IslandPrefs.isAutoHideLandscape(this) &&
-                      resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                  return IslandPrefs.isAutoHideLandscape(this) && isDeviceInLandscape()
+              }
+
+              private fun triggerTwsCheck(
+                  userTriggered: Boolean,
+                  hfpOverridePct: Int = -1,
+                  fallbackName: String? = null,
+                  allowBle: Boolean = true
+              ) {
+                  twsReader.readConnectedTws(
+                      allowBleBurst = allowBle,
+                      hfpOverridePct = hfpOverridePct,
+                      fallbackName = fallbackName,
+                      onFound = { info ->
+                          val ev = info.toIslandEvent(autoHideMs = if (userTriggered) 10000L else 6500L)
+                          IslandBus.lastTwsInfo = info
+                          showEvent(ev)
+                          if (userTriggered && !islandView.isExpanded && !shouldHideForLandscape()) {
+                              val fullW = portraitScreenWidthPx()
+                              applyWindowStatePx(visible = true, touchable = true, wPx = fullW, hPx = dp(192))
+                              islandView.expandCard(ev)
+                          }
+                      },
+                      onNotConnected = {
+                          if (userTriggered) {
+                              Toast.makeText(
+                                  this,
+                                  "No TWS earbuds detected — connect Bluetooth & allow Nearby Devices",
+                                  Toast.LENGTH_SHORT
+                              ).show()
+                          }
+                      }
+                  )
+              }
+
+              private fun isPersonalAudioDevice(type: Int): Boolean {
+                  if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                      type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                      type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                      type == AudioDeviceInfo.TYPE_USB_HEADSET
+                  ) return true
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                      type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                  ) return true
+                  return false
               }
 
               override fun onConfigurationChanged(newConfig: Configuration) {
                   super.onConfigurationChanged(newConfig)
-                  if (IslandPrefs.isAutoHideLandscape(this) &&
-                      newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
-                  ) {
-                      setWindowVisible(false)
-                  } else if (hasActiveEvent && isScreenOn) {
-                      setWindowVisible(true)
-                  }
+                  syncDisplayedEvent(animateIfIdle = false)
               }
+
+              private fun activeEvent(): IslandEvent? = transientEvent ?: ongoingEvent
 
               private fun showEvent(event: IslandEvent) {
-                  if (!isScreenOn || shouldHideForLandscape()) return
-                  currentEvent = event
-                  hasActiveEvent = true
-                  mainHandler.removeCallbacks(hideRunnable)
-                  setWindowVisible(true)
-                  islandView.showCompact(event)
-                  if (event.autoHideMs > 0L) {
-                      mainHandler.postDelayed(hideRunnable, event.autoHideMs)
+                  if (event.isOngoing) {
+                      ongoingEvent = event
+                      if (transientEvent != null && event.id != transientEvent?.id) {
+                          return
+                      }
+                  } else {
+                      transientEvent = event
+                      mainHandler.removeCallbacks(hideTransientRunnable)
+                      if (event.autoHideMs > 0L) {
+                          mainHandler.postDelayed(hideTransientRunnable, event.autoHideMs)
+                      }
+                  }
+                  syncDisplayedEvent(animateIfIdle = false)
+              }
+
+              private fun expandedWindowHeightPx(ev: IslandEvent): Int = when (ev.kind) {
+                  EventKind.MUSIC -> dp(204)
+                  EventKind.TWS -> dp(192)
+                  else -> dp(172)
+              }
+
+              private fun compactWindowWidthPx(): Int =
+                  portraitScreenWidthPx().coerceAtMost(dp(292))
+
+              private fun syncDisplayedEvent(animateIfIdle: Boolean) {
+                  if (!isScreenOn || shouldHideForLandscape()) {
+                      islandView.pauseAndSleep()
+                      applyWindowStatePx(visible = false, touchable = false, wPx = dp(76), hPx = dp(28))
+                      return
+                  }
+                  val ev = activeEvent()
+                  if (ev == null) {
+                      if (animateIfIdle && islandView.visibility == View.VISIBLE) {
+                          islandView.collapseToIdle {
+                              applyIdleState()
+                          }
+                      } else {
+                          applyIdleState()
+                      }
+                      return
+                  }
+
+                  if (islandView.isExpanded) {
+                      val fullW = portraitScreenWidthPx()
+                      applyWindowStatePx(visible = true, touchable = true, wPx = fullW, hPx = expandedWindowHeightPx(ev))
+                      islandView.updateEventData(ev, keepExpanded = true)
+                  } else {
+                      applyWindowStatePx(visible = true, touchable = true, wPx = compactWindowWidthPx(), hPx = dp(50))
+                      islandView.showCompact(ev)
                   }
               }
 
-              private fun handleTap() {
-                  val ev = currentEvent ?: return
-                  if (!ev.clickCopyText.isNullOrEmpty()) {
-                      val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                      cb.setPrimaryClip(ClipData.newPlainText("OTP", ev.clickCopyText))
-                      Toast.makeText(this, "OTP ${ev.clickCopyText} copied!", Toast.LENGTH_SHORT).show()
-                      dismissToSleep()
+              private fun applyIdleState() {
+                  if (IslandPrefs.isAlwaysNotchTouch(this) && isScreenOn && !shouldHideForLandscape()) {
+                      val w = IslandPrefs.getIdleWidthDp(this)
+                      applyWindowStatePx(visible = true, touchable = true, wPx = dp(w + 18), hPx = dp(36))
+                      islandView.showIdleNotch()
+                  } else {
+                      islandView.pauseAndSleep()
+                      applyWindowStatePx(visible = false, touchable = false, wPx = dp(76), hPx = dp(28))
+                  }
+              }
+
+              private fun collapseExpandedToCompact() {
+                  val ev = activeEvent()
+                  if (ev == null) {
+                      applyIdleState()
                       return
                   }
-                  mainHandler.removeCallbacks(hideRunnable)
-                  islandView.toggleExpanded()
+                  islandView.shrinkToCompact(ev) {
+                      applyWindowStatePx(visible = true, touchable = true, wPx = compactWindowWidthPx(), hPx = dp(50))
+                  }
+              }
+
+              private fun handleSwipeUp() {
+                  if (islandView.isExpanded) {
+                      collapseExpandedToCompact()
+                      return
+                  }
+                  mainHandler.removeCallbacks(hideTransientRunnable)
+                  if (transientEvent != null) {
+                      transientEvent = null
+                  } else {
+                      ongoingEvent = null
+                  }
+                  syncDisplayedEvent(animateIfIdle = true)
+              }
+
+              private fun handleMediaSeek(targetMs: Long) {
+                  IslandBus.seekMedia(targetMs)
+                  // Optimistically update local position so the scrubber feels instant like iOS
+                  val ev = activeEvent()
+                  val mi = ev?.mediaInfo
+                  if (ev != null && mi != null) {
+                      val updated = ev.copy(
+                          mediaInfo = mi.copy(
+                              basePositionMs = targetMs,
+                              lastUpdateRealtimeMs = SystemClock.elapsedRealtime()
+                          )
+                      )
+                      if (ev.isOngoing) ongoingEvent = updated else transientEvent = updated
+                      islandView.updateEventData(updated, keepExpanded = islandView.isExpanded)
+                  }
+              }
+
+              private fun handleViewAction(action: String) {
+                  val ev = activeEvent()
+                  if (ev == null) {
+                      Toast.makeText(this, "Hold teardrop 0.55s for Quick Utility", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+
+                  when (action) {
+                      "tap_body" -> {
+                          if (!islandView.isExpanded && !ev.clickCopyText.isNullOrEmpty()) {
+                              copyOtpAndHide(ev.clickCopyText)
+                              return
+                          }
+                          mainHandler.removeCallbacks(hideTransientRunnable)
+                          if (islandView.isExpanded) {
+                              collapseExpandedToCompact()
+                          } else {
+                              val fullW = portraitScreenWidthPx()
+                              applyWindowStatePx(visible = true, touchable = true, wPx = fullW, hPx = expandedWindowHeightPx(ev))
+                              islandView.expandCard(ev)
+                          }
+                      }
+                      "tws_refresh" -> {
+                          Toast.makeText(this, "Refreshing TWS L/R battery...", Toast.LENGTH_SHORT).show()
+                          triggerTwsCheck(userTriggered = true, allowBle = true)
+                      }
+                      "media_tws" -> {
+                          triggerTwsCheck(userTriggered = true, allowBle = true)
+                      }
+                      "media_prev" -> IslandBus.mediaAction("prev")
+                      "media_toggle" -> IslandBus.mediaAction("toggle")
+                      "media_next" -> IslandBus.mediaAction("next")
+                      "media_open" -> {
+                          collapseExpandedToCompact()
+                          if (ev.contentIntent != null) {
+                              try { ev.contentIntent.send() } catch (_: Exception) { IslandBus.mediaAction("open") }
+                          } else {
+                              IslandBus.mediaAction("open")
+                          }
+                      }
+                      "copy_otp" -> {
+                          ev.clickCopyText?.let { copyOtpAndHide(it) }
+                      }
+                      "open_app" -> {
+                          val pi = ev.contentIntent
+                          if (transientEvent?.id == ev.id) transientEvent = null
+                          collapseExpandedToCompact()
+                          try {
+                              pi?.send()
+                          } catch (_: Exception) {
+                              Toast.makeText(this, "Cannot open this notification directly", Toast.LENGTH_SHORT).show()
+                          }
+                          syncDisplayedEvent(animateIfIdle = true)
+                      }
+                      "dismiss" -> {
+                          mainHandler.removeCallbacks(hideTransientRunnable)
+                          IslandBus.dismissNotification(ev.notifKey)
+                          if (transientEvent?.id == ev.id) transientEvent = null
+                          if (ongoingEvent?.id == ev.id) ongoingEvent = null
+                          syncDisplayedEvent(animateIfIdle = true)
+                      }
+                  }
+              }
+
+              private fun copyOtpAndHide(code: String) {
+                  val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  cb.setPrimaryClip(ClipData.newPlainText("OTP", code))
+                  Toast.makeText(this, "OTP $code copied!", Toast.LENGTH_SHORT).show()
+                  mainHandler.removeCallbacks(hideTransientRunnable)
+                  if (transientEvent?.clickCopyText == code) transientEvent = null
+                  syncDisplayedEvent(animateIfIdle = true)
               }
 
               private fun performLongPressUtility() {
@@ -433,27 +1323,20 @@ jobs:
                   }
               }
 
-              private fun dismissToSleep() {
-                  mainHandler.removeCallbacks(hideRunnable)
-                  hasActiveEvent = false
-                  currentEvent = null
-                  islandView.collapseToIdle {
-                      setWindowVisible(false)
-                  }
-              }
-
-              private fun setWindowVisible(visible: Boolean) {
+              private fun applyWindowStatePx(visible: Boolean, touchable: Boolean, wPx: Int, hPx: Int) {
                   val targetVis = if (visible) View.VISIBLE else View.GONE
                   if (islandView.visibility != targetVis) {
                       islandView.visibility = targetVis
                   }
-                  val desiredFlags = if (visible) {
+                  val desiredFlags = if (touchable) {
                       lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
                   } else {
                       lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                   }
-                  if (lp.flags != desiredFlags) {
+                  if (lp.flags != desiredFlags || lp.width != wPx || lp.height != hPx) {
                       lp.flags = desiredFlags
+                      lp.width = wPx
+                      lp.height = hPx
                       try {
                           wm.updateViewLayout(islandView, lp)
                       } catch (_: Exception) {}
@@ -465,9 +1348,12 @@ jobs:
                   return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
               }
 
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
               override fun onTrimMemory(level: Int) {
                   super.onTrimMemory(level)
                   if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                      twsReader.stopBleBurst()
                       islandView.pauseAndSleep()
                   }
               }
@@ -476,10 +1362,15 @@ jobs:
               override fun onInterrupt() {}
 
               override fun onDestroy() {
+                  IslandBus.isOverlayConnected = false
                   IslandBus.onEvent = null
-                  IslandBus.onDismiss = null
+                  IslandBus.onRemoveOngoing = null
                   IslandBus.onConfigChanged = null
+                  IslandBus.onRequestTwsCheck = null
+                  twsReader.stopBleBurst()
                   mainHandler.removeCallbacksAndMessages(null)
+                  try { dm.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
+                  try { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) } catch (_: Exception) {}
                   try { unregisterReceiver(systemReceiver) } catch (_: Exception) {}
                   try {
                       islandView.pauseAndSleep()
@@ -489,118 +1380,277 @@ jobs:
               }
           }
 
-          class LiteTeardropView(
+          /**
+           * Authentic iPhone-Grade Dynamic Island Renderer (Zero-Allocation Canvas)
+           * - Full-width expanded cards (screenWidth - 16dp) with iOS 38dp rounded silhouette
+           * - Rounded album art clipping + App icon badge + live 6-bar iPhone audio waveform
+           * - Live ticking & draggable/tap-to-seek progress bar with elapsed & remaining timestamps
+           * - Custom vector-drawn iOS media controls (Prev, Play/Pause, Next, App, TWS Output)
+           */
+          class IphoneTeardropView(
               context: Context,
-              private val onTap: () -> Unit,
+              private val screenWidthProvider: () -> Int,
+              private val onAction: (String) -> Unit,
+              private val onSeek: (Long) -> Unit,
               private val onSwipeUp: () -> Unit,
-              private val onLongPress: () -> Unit
+              private val onLongPress: () -> Unit,
+              private val onOutsideTap: () -> Unit
           ) : View(context) {
 
               private val d = resources.displayMetrics.density
+
               private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
               private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = 0x26FFFFFF
                   style = Paint.Style.STROKE
                   strokeWidth = 1f * d
               }
-              private val leftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+              private val btnBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1FFFFFFF }
+              private val podBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1AFFFFFF }
+              private val primaryBtnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF4F46E5.toInt() }
+              private val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33FFFFFF }
+              private val progressFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+              private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1DB954.toInt() }
+              private val vectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  style = Paint.Style.FILL
+              }
+              private val vectorStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  style = Paint.Style.STROKE
+                  strokeWidth = 2f * d
+                  strokeCap = Paint.Cap.ROUND
+                  strokeJoin = Paint.Join.ROUND
+              }
+              private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+
+              private val leftPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = Color.WHITE
                   textSize = 11.5f * d
                   typeface = Typeface.DEFAULT_BOLD
                   textAlign = Paint.Align.LEFT
               }
-              private val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+              private val rightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = Color.WHITE
                   textSize = 11.5f * d
                   typeface = Typeface.DEFAULT_BOLD
                   textAlign = Paint.Align.RIGHT
               }
-              private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = 0xFFE4E4E7.toInt()
+              private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textSize = 15f * d
+                  typeface = Typeface.DEFAULT_BOLD
+                  textAlign = Paint.Align.LEFT
+              }
+              private val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFA1A1AA.toInt()
                   textSize = 12f * d
-                  typeface = Typeface.DEFAULT
+                  textAlign = Paint.Align.LEFT
+              }
+              private val timePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFA1A1AA.toInt()
+                  textSize = 10.5f * d
+                  typeface = Typeface.MONOSPACE
+                  textAlign = Paint.Align.LEFT
+              }
+              private val podLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFA1A1AA.toInt()
+                  textSize = 10.5f * d
+                  typeface = Typeface.DEFAULT_BOLD
                   textAlign = Paint.Align.CENTER
               }
-              private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = 0xFF9CA3AF.toInt()
-                  textSize = 10f * d
+              private val podPctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textSize = 14f * d
+                  typeface = Typeface.DEFAULT_BOLD
+                  textAlign = Paint.Align.CENTER
+              }
+              private val btnTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.WHITE
+                  textSize = 12f * d
+                  typeface = Typeface.DEFAULT_BOLD
                   textAlign = Paint.Align.CENTER
               }
 
               private val path = Path()
+              private val clipPath = Path()
+              private val vectorPath = Path()
+              private val artRect = RectF()
+              private val badgeRect = RectF()
+              private val trackRect = RectF()
+              private val fillRect = RectF()
+              private val seekHitRect = RectF()
+              private val barRect = RectF()
+              private val podRects = Array(3) { RectF() }
+              private val btnRects = Array(5) { RectF() }
+              private val btnActions = Array(5) { "" }
+              private val btnLabels = Array(5) { "" }
+              private var btnCount = 0
+
               private val touchHandler = Handler(Looper.getMainLooper())
               private var animator: ValueAnimator? = null
+              private var tickerRunning = false
+              private var wavePhase = 0f
 
               private var idleW = IslandPrefs.getIdleWidthDp(context) * d
+              private var floatingStyle = IslandPrefs.isFloatingStyle(context)
               private var curW = idleW
               private var curH = 28f * d
-              private val earR = 14f * d
-              private var botR = 18f * d
+              private var curTop = 0f
+              private var curBotR = 18f * d
 
-              private var isExpanded = false
-              private var leftLabel = ""
-              private var rightLabel = ""
-              private var subLabel = ""
+              var isExpanded = false
+                  private set
 
+              private var event: IslandEvent? = null
               private var downX = 0f
               private var downY = 0f
               private var longPressTriggered = false
+              private var isScrubbing = false
+              private var scrubFraction = 0f
 
               private val lpRunnable = Runnable {
                   longPressTriggered = true
                   onLongPress()
               }
 
+              // Lightweight animation & live media progress ticker (ONLY runs while music is playing & visible!)
+              private val liveTicker = object : Runnable {
+                  override fun run() {
+                      val ev = event
+                      if (!tickerRunning || visibility != VISIBLE || ev == null ||
+                          ev.kind != EventKind.MUSIC || !ev.isPlaying
+                      ) {
+                          tickerRunning = false
+                          return
+                      }
+                      wavePhase += 0.55f
+                      invalidate()
+                      touchHandler.postDelayed(this, 85L)
+                  }
+              }
+
+              private fun updateTickerState() {
+                  val ev = event
+                  val shouldRun = visibility == VISIBLE && ev != null &&
+                      ev.kind == EventKind.MUSIC && ev.isPlaying
+                  if (shouldRun && !tickerRunning) {
+                      tickerRunning = true
+                      touchHandler.post(liveTicker)
+                  } else if (!shouldRun && tickerRunning) {
+                      tickerRunning = false
+                      touchHandler.removeCallbacks(liveTicker)
+                  }
+              }
+
+              private fun expandedWidthPx(): Float =
+                  (screenWidthProvider() - 16f * d).coerceAtLeast(300f * d)
+
+              private fun compactWidthPx(): Float =
+                  (screenWidthProvider() - 100f * d).coerceIn(244f * d, 268f * d)
+
+              private fun expandedHeightPx(ev: IslandEvent): Float = when (ev.kind) {
+                  EventKind.MUSIC -> 186f * d
+                  EventKind.TWS -> 174f * d
+                  else -> 154f * d
+              }
+
               fun reloadCalibration() {
                   idleW = IslandPrefs.getIdleWidthDp(context) * d
-              }
-
-              override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                  setMeasuredDimension((336f * d).toInt(), (116f * d).toInt())
-              }
-
-              fun showCompact(event: IslandEvent) {
-                  isExpanded = false
-                  leftLabel = event.left
-                  rightLabel = event.right
-                  subLabel = event.expandedSub.ifBlank { "${event.left}  ${event.right}" }
-                  leftPaint.color = event.accent
-                  rightPaint.color = Color.WHITE
-                  botR = 20f * d
-                  animateSize(236f * d, 35f * d, null)
-              }
-
-              fun toggleExpanded() {
-                  isExpanded = !isExpanded
-                  if (isExpanded) {
-                      botR = 26f * d
-                      animateSize(304f * d, 102f * d, null)
-                  } else {
-                      botR = 20f * d
-                      animateSize(236f * d, 35f * d, null)
+                  floatingStyle = IslandPrefs.isFloatingStyle(context)
+                  if (event == null) {
+                      curW = idleW
+                      curTop = if (floatingStyle) 6f * d else 0f
+                      invalidate()
                   }
+              }
+
+              fun showIdleNotch() {
+                  isExpanded = false
+                  event = null
+                  updateTickerState()
+                  curW = idleW
+                  curH = 26f * d
+                  curTop = if (floatingStyle) 6f * d else 0f
+                  curBotR = 16f * d
+                  invalidate()
+              }
+
+              fun showCompact(ev: IslandEvent) {
+                  isExpanded = false
+                  event = ev
+                  leftPaint.color = ev.accent
+                  wavePaint.color = ev.accent
+                  val targetTop = if (floatingStyle) 6f * d else 0f
+                  animateGeometry(compactWidthPx(), 36f * d, targetTop, 20f * d, bounce = true, onEnd = null)
+                  updateTickerState()
+              }
+
+              fun updateEventData(ev: IslandEvent, keepExpanded: Boolean) {
+                  event = ev
+                  leftPaint.color = ev.accent
+                  wavePaint.color = ev.accent
+                  if (keepExpanded) {
+                      isExpanded = true
+                      curW = expandedWidthPx()
+                      curH = expandedHeightPx(ev)
+                      curTop = if (floatingStyle) 8f * d else 0f
+                      curBotR = 36f * d
+                  }
+                  updateTickerState()
+                  invalidate()
+              }
+
+              fun expandCard(ev: IslandEvent) {
+                  isExpanded = true
+                  event = ev
+                  leftPaint.color = ev.accent
+                  wavePaint.color = ev.accent
+                  val targetTop = if (floatingStyle) 8f * d else 0f
+                  animateGeometry(expandedWidthPx(), expandedHeightPx(ev), targetTop, 36f * d, bounce = true, onEnd = null)
+                  updateTickerState()
+              }
+
+              fun shrinkToCompact(ev: IslandEvent, onEnd: () -> Unit) {
+                  isExpanded = false
+                  isScrubbing = false
+                  event = ev
+                  val targetTop = if (floatingStyle) 6f * d else 0f
+                  animateGeometry(compactWidthPx(), 36f * d, targetTop, 20f * d, bounce = false, onEnd = onEnd)
+                  updateTickerState()
               }
 
               fun collapseToIdle(onEnd: () -> Unit) {
                   isExpanded = false
-                  leftLabel = ""
-                  rightLabel = ""
-                  subLabel = ""
-                  botR = 18f * d
-                  animateSize(idleW, 28f * d, onEnd)
+                  isScrubbing = false
+                  event = null
+                  updateTickerState()
+                  val targetTop = if (floatingStyle) 6f * d else 0f
+                  animateGeometry(idleW, 26f * d, targetTop, 18f * d, bounce = false, onEnd = onEnd)
               }
 
-              private fun animateSize(targetW: Float, targetH: Float, onEnd: (() -> Unit)?) {
+              private fun animateGeometry(
+                  targetW: Float,
+                  targetH: Float,
+                  targetTop: Float,
+                  targetBotR: Float,
+                  bounce: Boolean,
+                  onEnd: (() -> Unit)?
+              ) {
                   animator?.cancel()
-                  val startW = curW
-                  val startH = curH
+                  val sW = curW
+                  val sH = curH
+                  val sTop = curTop
+                  val sR = curBotR
                   animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                      duration = 250L
-                      interpolator = DecelerateInterpolator(2f)
+                      duration = if (bounce) 290L else 220L
+                      interpolator = if (bounce) OvershootInterpolator(0.75f) else DecelerateInterpolator(2.2f)
                       addUpdateListener {
                           val f = it.animatedValue as Float
-                          curW = startW + (targetW - startW) * f
-                          curH = startH + (targetH - startH) * f
+                          curW = (sW + (targetW - sW) * f).coerceAtLeast(idleW * 0.8f)
+                          curH = (sH + (targetH - sH) * f).coerceAtLeast(24f * d)
+                          curTop = (sTop + (targetTop - sTop) * f).coerceAtLeast(0f)
+                          curBotR = (sR + (targetBotR - sR) * f).coerceAtLeast(12f * d)
                           invalidate()
                       }
                       if (onEnd != null) {
@@ -614,80 +1664,583 @@ jobs:
 
               fun pauseAndSleep() {
                   touchHandler.removeCallbacks(lpRunnable)
+                  touchHandler.removeCallbacks(liveTicker)
+                  tickerRunning = false
+                  isScrubbing = false
                   animator?.cancel()
                   animator = null
               }
 
-              override fun onTouchEvent(event: MotionEvent): Boolean {
-                  val cx = width * 0.5f
-                  val insideX = event.x >= (cx - curW * 0.5f - 8f * d) &&
-                      event.x <= (cx + curW * 0.5f + 8f * d)
-                  val insideY = event.y <= (curH + 10f * d)
+              override fun onTouchEvent(ev: MotionEvent): Boolean {
+                  if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                      onOutsideTap()
+                      return false
+                  }
 
-                  when (event.actionMasked) {
+                  val cx = width * 0.5f
+                  val insideX = ev.x >= (cx - curW * 0.5f - 8f * d) &&
+                      ev.x <= (cx + curW * 0.5f + 8f * d)
+                  val insideY = ev.y >= (curTop - 6f * d) && ev.y <= (curTop + curH + 10f * d)
+
+                  when (ev.actionMasked) {
                       MotionEvent.ACTION_DOWN -> {
-                          if (!insideX || !insideY) return false
-                          downX = event.x
-                          downY = event.y
+                          if (!insideX || !insideY) {
+                              if (isExpanded) onOutsideTap()
+                              return false
+                          }
+                          downX = ev.x
+                          downY = ev.y
                           longPressTriggered = false
+
+                          // Check interactive media scrubber hit-box first!
+                          val curEv = event
+                          if (isExpanded && curEv?.kind == EventKind.MUSIC &&
+                              (curEv.mediaInfo?.durationMs ?: 0L) > 0L &&
+                              seekHitRect.contains(ev.x, ev.y)
+                          ) {
+                              isScrubbing = true
+                              scrubFraction = ((ev.x - trackRect.left) / trackRect.width().coerceAtLeast(1f))
+                                  .coerceIn(0f, 1f)
+                              invalidate()
+                              return true
+                          }
+
                           touchHandler.postDelayed(lpRunnable, 550L)
                           return true
                       }
                       MotionEvent.ACTION_MOVE -> {
-                          if (Math.abs(event.x - downX) > 12f * d || Math.abs(event.y - downY) > 12f * d) {
+                          if (isScrubbing) {
+                              scrubFraction = ((ev.x - trackRect.left) / trackRect.width().coerceAtLeast(1f))
+                                  .coerceIn(0f, 1f)
+                              invalidate()
+                              return true
+                          }
+                          if (Math.abs(ev.x - downX) > 12f * d || Math.abs(ev.y - downY) > 12f * d) {
                               touchHandler.removeCallbacks(lpRunnable)
                           }
                           return true
                       }
                       MotionEvent.ACTION_UP -> {
                           touchHandler.removeCallbacks(lpRunnable)
-                          if (longPressTriggered) return true
-                          val dy = event.y - downY
-                          if (dy < -22f * d) {
-                              onSwipeUp()
-                          } else {
-                              onTap()
+                          if (isScrubbing) {
+                              isScrubbing = false
+                              val dur = event?.mediaInfo?.durationMs ?: 0L
+                              if (dur > 0L) {
+                                  onSeek((dur * scrubFraction).toLong().coerceIn(0L, dur))
+                              }
+                              invalidate()
+                              return true
                           }
+                          if (longPressTriggered) return true
+                          val dy = ev.y - downY
+                          if (dy < -24f * d) {
+                              onSwipeUp()
+                              return true
+                          }
+                          if (isExpanded) {
+                              for (i in 0 until btnCount) {
+                                  if (btnRects[i].contains(ev.x, ev.y)) {
+                                      onAction(btnActions[i])
+                                      return true
+                                  }
+                              }
+                          }
+                          onAction("tap_body")
                           return true
                       }
                       MotionEvent.ACTION_CANCEL -> {
                           touchHandler.removeCallbacks(lpRunnable)
+                          isScrubbing = false
+                          invalidate()
                           return true
                       }
                   }
-                  return super.onTouchEvent(event)
+                  return super.onTouchEvent(ev)
+              }
+
+              private fun batteryColor(pct: Int): Int = when {
+                  pct < 0 -> 0xFF71717A.toInt()
+                  pct <= 20 -> 0xFFF43F5E.toInt()
+                  pct <= 45 -> 0xFFF59E0B.toInt()
+                  else -> 0xFF34D399.toInt()
+              }
+
+              private fun formatTimeMs(ms: Long): String {
+                  val totalSec = (ms / 1000L).coerceAtLeast(0L)
+                  val m = totalSec / 60L
+                  val s = totalSec % 60L
+                  return String.format("%d:%02d", m, s)
+              }
+
+              private fun ellipsize(text: String, paint: TextPaint, maxW: Float): String {
+                  if (maxW <= 4f) return ""
+                  return TextUtils.ellipsize(text, paint, maxW, TextUtils.TruncateAt.END).toString()
+              }
+
+              private fun drawRoundedBitmap(canvas: Canvas, bmp: Bitmap, rect: RectF, radius: Float) {
+                  canvas.save()
+                  clipPath.rewind()
+                  clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
+                  canvas.clipPath(clipPath)
+                  canvas.drawBitmap(bmp, null, rect, null)
+                  canvas.restore()
+              }
+
+              private fun drawIphoneWaveform(
+                  canvas: Canvas,
+                  rightX: Float,
+                  centerY: Float,
+                  maxBarH: Float,
+                  barW: Float,
+                  gap: Float,
+                  playing: Boolean,
+                  color: Int
+              ) {
+                  wavePaint.color = color
+                  val count = 6
+                  val totalW = count * barW + (count - 1) * gap
+                  val startX = rightX - totalW
+                  val weights = floatArrayOf(0.45f, 0.82f, 1.0f, 0.70f, 0.92f, 0.50f)
+                  for (i in 0 until count) {
+                      val h = if (playing) {
+                          val wave = (Math.sin((wavePhase + i * 1.15f).toDouble()).toFloat() + 1f) * 0.5f
+                          val frac = 0.24f + 0.76f * wave * weights[i]
+                          (maxBarH * frac).coerceAtLeast(3.5f * d)
+                      } else {
+                          (maxBarH * 0.26f).coerceAtLeast(3f * d)
+                      }
+                      val bx = startX + i * (barW + gap)
+                      barRect.set(bx, centerY - h * 0.5f, bx + barW, centerY + h * 0.5f)
+                      canvas.drawRoundRect(barRect, barW * 0.5f, barW * 0.5f, wavePaint)
+                  }
+              }
+
+              private fun drawMediaVectorIcon(canvas: Canvas, type: String, cx: Float, cy: Float, color: Int) {
+                  vectorPaint.color = color
+                  vectorStrokePaint.color = color
+                  when (type) {
+                      "prev" -> {
+                          val s = 7.5f * d
+                          // Two crisp left-pointing iOS skip triangles
+                          vectorPath.rewind()
+                          vectorPath.moveTo(cx - s, cy)
+                          vectorPath.lineTo(cx, cy - s * 0.85f)
+                          vectorPath.lineTo(cx, cy + s * 0.85f)
+                          vectorPath.close()
+                          canvas.drawPath(vectorPath, vectorPaint)
+
+                          vectorPath.rewind()
+                          vectorPath.moveTo(cx - 0.5f * d, cy)
+                          vectorPath.lineTo(cx + s, cy - s * 0.85f)
+                          vectorPath.lineTo(cx + s, cy + s * 0.85f)
+                          vectorPath.close()
+                          canvas.drawPath(vectorPath, vectorPaint)
+                      }
+                      "next" -> {
+                          val s = 7.5f * d
+                          vectorPath.rewind()
+                          vectorPath.moveTo(cx + s, cy)
+                          vectorPath.lineTo(cx, cy - s * 0.85f)
+                          vectorPath.lineTo(cx, cy + s * 0.85f)
+                          vectorPath.close()
+                          canvas.drawPath(vectorPath, vectorPaint)
+
+                          vectorPath.rewind()
+                          vectorPath.moveTo(cx + 0.5f * d, cy)
+                          vectorPath.lineTo(cx - s, cy - s * 0.85f)
+                          vectorPath.lineTo(cx - s, cy + s * 0.85f)
+                          vectorPath.close()
+                          canvas.drawPath(vectorPath, vectorPaint)
+                      }
+                      "pause" -> {
+                          val bw = 4.2f * d
+                          val bh = 18f * d
+                          val gap = 4.5f * d
+                          barRect.set(cx - gap * 0.5f - bw, cy - bh * 0.5f, cx - gap * 0.5f, cy + bh * 0.5f)
+                          canvas.drawRoundRect(barRect, 2f * d, 2f * d, vectorPaint)
+                          barRect.set(cx + gap * 0.5f, cy - bh * 0.5f, cx + gap * 0.5f + bw, cy + bh * 0.5f)
+                          canvas.drawRoundRect(barRect, 2f * d, 2f * d, vectorPaint)
+                      }
+                      "play" -> {
+                          val s = 10f * d
+                          vectorPath.rewind()
+                          vectorPath.moveTo(cx - s * 0.55f, cy - s * 0.9f)
+                          vectorPath.lineTo(cx + s * 0.95f, cy)
+                          vectorPath.lineTo(cx - s * 0.55f, cy + s * 0.9f)
+                          vectorPath.close()
+                          canvas.drawPath(vectorPath, vectorPaint)
+                      }
+                      "open" -> {
+                          val s = 6f * d
+                          // Clean iOS square-with-arrow icon
+                          vectorStrokePaint.strokeWidth = 1.8f * d
+                          barRect.set(cx - s, cy - s, cx + s, cy + s)
+                          canvas.drawRoundRect(barRect, 3f * d, 3f * d, vectorStrokePaint)
+                          canvas.drawLine(cx - 1f * d, cy + 1f * d, cx + s + 1.5f * d, cy - s - 1.5f * d, vectorStrokePaint)
+                          canvas.drawLine(cx + 1.5f * d, cy - s - 1.5f * d, cx + s + 1.5f * d, cy - s - 1.5f * d, vectorStrokePaint)
+                          canvas.drawLine(cx + s + 1.5f * d, cy - s - 1.5f * d, cx + s + 1.5f * d, cy - 1.5f * d, vectorStrokePaint)
+                      }
+                      "tws" -> {
+                          // iPhone AirPlay / Audio output arcs + triangle
+                          val r = 7.5f * d
+                          vectorStrokePaint.strokeWidth = 1.8f * d
+                          barRect.set(cx - r, cy - r, cx + r, cy + r)
+                          canvas.drawArc(barRect, 140f, 260f, false, vectorStrokePaint)
+                          barRect.set(cx - r * 0.55f, cy - r * 0.55f, cx + r * 0.55f, cy + r * 0.55f)
+                          canvas.drawArc(barRect, 145f, 250f, false, vectorStrokePaint)
+                          vectorPath.rewind()
+                          vectorPath.moveTo(cx, cy + 1.5f * d)
+                          vectorPath.lineTo(cx - 4.5f * d, cy + 8.5f * d)
+                          vectorPath.lineTo(cx + 4.5f * d, cy + 8.5f * d)
+                          vectorPath.close()
+                          canvas.drawPath(vectorPath, vectorPaint)
+                      }
+                  }
               }
 
               override fun onDraw(canvas: Canvas) {
                   val cx = width * 0.5f
-                  val left = cx - curW * 0.5f
-                  val right = cx + curW * 0.5f
-                  val bottom = curH
+                  val left = (cx - curW * 0.5f).coerceAtLeast(4f * d)
+                  val right = (cx + curW * 0.5f).coerceAtMost(width - 4f * d)
+                  val top = curTop
+                  val bottom = top + curH
+                  val r = curBotR.coerceAtMost(curH * 0.5f)
 
                   path.rewind()
-                  path.moveTo(left - earR, 0f)
-                  path.quadTo(left, 0f, left, earR)
-                  path.lineTo(left, bottom - botR)
-                  path.quadTo(left, bottom, left + botR, bottom)
-                  path.lineTo(right - botR, bottom)
-                  path.quadTo(right, bottom, right, bottom - botR)
-                  path.lineTo(right, earR)
-                  path.quadTo(right, 0f, right + earR, 0f)
-                  path.close()
+                  if (floatingStyle) {
+                      barRect.set(left, top, right, bottom)
+                      path.addRoundRect(barRect, r, r, Path.Direction.CW)
+                  } else {
+                      // Teardrop Liquid Merge: concave bezel shoulders when compact, smooth full-width curve when expanded
+                      val earR = if (isExpanded) (left).coerceAtMost(10f * d) else (13f * d).coerceAtMost(left)
+                      path.moveTo(left - earR, 0f)
+                      path.quadTo(left, 0f, left, earR)
+                      path.lineTo(left, bottom - r)
+                      path.quadTo(left, bottom, left + r, bottom)
+                      path.lineTo(right - r, bottom)
+                      path.quadTo(right, bottom, right, bottom - r)
+                      path.lineTo(right, earR)
+                      path.quadTo(right, 0f, right + earR, 0f)
+                      path.close()
+                  }
 
                   canvas.drawPath(path, bgPaint)
                   canvas.drawPath(path, borderPaint)
 
-                  if (!isExpanded && leftLabel.isNotEmpty()) {
-                      val baseline = bottom * 0.64f
-                      canvas.drawText(leftLabel, left + 14f * d, baseline, leftPaint)
-                      canvas.drawText(rightLabel, right - 14f * d, baseline, rightPaint)
-                  } else if (isExpanded && subLabel.isNotEmpty()) {
-                      // Top 36dp stays clear of Vivo Y16 teardrop camera lens!
-                      canvas.drawText(leftLabel, left + 18f * d, 46f * d, leftPaint)
-                      canvas.drawText(rightLabel, right - 18f * d, 46f * d, rightPaint)
-                      canvas.drawText(subLabel.take(38), cx, 69f * d, subPaint)
-                      canvas.drawText("Tap to shrink • Swipe up to hide • Hold for utility", cx, 89f * d, hintPaint)
+                  val ev = event ?: return
+                  val padX = left + 16f * d
+                  val usableW = (right - 16f * d) - padX
+
+                  // =========================================================================
+                  // COMPACT PILL (Camera-Safe Left & Right Wings around Vivo Y16 Teardrop!)
+                  // =========================================================================
+                  if (!isExpanded) {
+                      val midY = top + curH * 0.5f
+                      val leftWingMax = ((cx - 22f * d) - (left + 12f * d)).coerceAtLeast(24f * d)
+                      val rightWingMax = ((right - 12f * d) - (cx + 22f * d)).coerceAtLeast(24f * d)
+
+                      if (ev.kind == EventKind.MUSIC) {
+                          // Authentic iPhone Compact Music: Rounded Album Art + App Name on Left | 6-Bar Live Waveform on Right
+                          val artSize = 22f * d
+                          val artLeft = left + 10f * d
+                          artRect.set(artLeft, midY - artSize * 0.5f, artLeft + artSize, midY + artSize * 0.5f)
+                          val bmp = ev.iconBitmap
+                          if (bmp != null && !bmp.isRecycled) {
+                              drawRoundedBitmap(canvas, bmp, artRect, 6f * d)
+                          } else {
+                              primaryBtnPaint.color = ev.accent
+                              canvas.drawRoundRect(artRect, 6f * d, 6f * d, primaryBtnPaint)
+                              btnTextPaint.textSize = 10f * d
+                              canvas.drawText("♪", artRect.centerX(), artRect.centerY() + 3.5f * d, btnTextPaint)
+                              btnTextPaint.textSize = 12f * d
+                          }
+
+                          val appLabel = ev.mediaInfo?.appName ?: "Music"
+                          leftPaint.color = Color.WHITE
+                          leftPaint.textSize = 10.5f * d
+                          val labelMax = ((cx - 21f * d) - (artRect.right + 6f * d)).coerceAtLeast(0f)
+                          if (labelMax > 18f * d) {
+                              canvas.drawText(
+                                  ellipsize(appLabel, leftPaint, labelMax),
+                                  artRect.right + 6f * d,
+                                  midY + 3.8f * d,
+                                  leftPaint
+                              )
+                          }
+                          leftPaint.textSize = 11.5f * d
+
+                          drawIphoneWaveform(
+                              canvas = canvas,
+                              rightX = right - 12f * d,
+                              centerY = midY,
+                              maxBarH = 14f * d,
+                              barW = 2.4f * d,
+                              gap = 2.1f * d,
+                              playing = ev.isPlaying,
+                              color = ev.accent
+                          )
+                          return
+                      }
+
+                      val baseline = midY + 4f * d
+                      leftPaint.color = ev.accent
+                      canvas.drawText(ellipsize(ev.left, leftPaint, leftWingMax), left + 12f * d, baseline, leftPaint)
+                      canvas.drawText(ellipsize(ev.right, rightPaint, rightWingMax), right - 12f * d, baseline, rightPaint)
+                      return
+                  }
+
+                  val gap = 10f * d
+
+                  // =========================================================================
+                  // EXPANDED IPHONE MUSIC PLAYER (Full Horizontal Width + Interactive Scrubber)
+                  // =========================================================================
+                  if (ev.kind == EventKind.MUSIC) {
+                      val mi = ev.mediaInfo
+                      val artSize = 54f * d
+                      val artTop = top + 30f * d
+                      artRect.set(padX, artTop, padX + artSize, artTop + artSize)
+
+                      val bmp = ev.iconBitmap
+                      if (bmp != null && !bmp.isRecycled) {
+                          drawRoundedBitmap(canvas, bmp, artRect, 14f * d)
+                      } else {
+                          primaryBtnPaint.color = ev.accent
+                          canvas.drawRoundRect(artRect, 14f * d, 14f * d, primaryBtnPaint)
+                          podPctPaint.color = Color.WHITE
+                          canvas.drawText("♫", artRect.centerX(), artRect.centerY() + 5f * d, podPctPaint)
+                      }
+
+                      // App Icon Mini Badge on Album Art bottom-right corner
+                      val appIcon = mi?.appIcon
+                      if (appIcon != null && !appIcon.isRecycled) {
+                          val bSize = 19f * d
+                          badgeRect.set(artRect.right - bSize + 3f * d, artRect.bottom - bSize + 3f * d, artRect.right + 3f * d, artRect.bottom + 3f * d)
+                          canvas.drawCircle(badgeRect.centerX(), badgeRect.centerY(), bSize * 0.56f, badgeBgPaint)
+                          drawRoundedBitmap(canvas, appIcon, badgeRect, bSize * 0.5f)
+                      }
+
+                      // Title + Artist • AppName (ellipsized cleanly to avoid hitting waveform)
+                      val textLeft = artRect.right + 13f * d
+                      val waveReserve = 42f * d
+                      val textMaxW = ((right - 18f * d) - waveReserve - textLeft).coerceAtLeast(40f * d)
+                      val appSuffix = if (!mi?.appName.isNullOrBlank()) " • ${mi!!.appName}" else ""
+                      val subDisplay = (ev.subtitle.ifBlank { mi?.appName ?: "Now Playing" } +
+                          if (ev.subtitle.contains(mi?.appName ?: "___", true)) "" else appSuffix)
+
+                      canvas.drawText(ellipsize(ev.title.ifBlank { "Now Playing" }, titlePaint, textMaxW), textLeft, artTop + 21f * d, titlePaint)
+                      canvas.drawText(ellipsize(subDisplay, subPaint, textMaxW), textLeft, artTop + 40f * d, subPaint)
+
+                      // Live 6-Bar iPhone Waveform on the right
+                      drawIphoneWaveform(
+                          canvas = canvas,
+                          rightX = right - 18f * d,
+                          centerY = artRect.centerY(),
+                          maxBarH = 22f * d,
+                          barW = 3f * d,
+                          gap = 2.6f * d,
+                          playing = ev.isPlaying,
+                          color = ev.accent
+                      )
+
+                      // Interactive iPhone Scrubber Bar + Real-Time Elapsed & Remaining Timestamps
+                      val barY = artRect.bottom + 20f * d
+                      val durMs = mi?.durationMs ?: 0L
+                      val curPosMs = if (isScrubbing && durMs > 0L) {
+                          (durMs * scrubFraction).toLong()
+                      } else {
+                          mi?.currentPositionMs() ?: 0L
+                      }
+
+                      if (durMs > 0L) {
+                          val elapsedStr = formatTimeMs(curPosMs)
+                          val remainStr = "-${formatTimeMs((durMs - curPosMs).coerceAtLeast(0L))}"
+                          timePaint.textAlign = Paint.Align.LEFT
+                          canvas.drawText(elapsedStr, padX, barY + 3.5f * d, timePaint)
+                          timePaint.textAlign = Paint.Align.RIGHT
+                          canvas.drawText(remainStr, right - 16f * d, barY + 3.5f * d, timePaint)
+
+                          val trackL = padX + 38f * d
+                          val trackR = (right - 16f * d) - 42f * d
+                          val trackH = if (isScrubbing) 7.5f * d else 5f * d
+                          trackRect.set(trackL, barY - trackH * 0.5f, trackR, barY + trackH * 0.5f)
+                          seekHitRect.set(trackL - 10f * d, barY - 16f * d, trackR + 10f * d, barY + 16f * d)
+
+                          canvas.drawRoundRect(trackRect, trackH * 0.5f, trackH * 0.5f, progressTrackPaint)
+
+                          val frac = if (isScrubbing) scrubFraction else (curPosMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                          val fillW = (trackRect.width() * frac).coerceAtLeast(trackH)
+                          fillRect.set(trackRect.left, trackRect.top, trackRect.left + fillW, trackRect.bottom)
+                          progressFillPaint.color = if (isScrubbing) ev.accent else Color.WHITE
+                          canvas.drawRoundRect(fillRect, trackH * 0.5f, trackH * 0.5f, progressFillPaint)
+
+                          // Subtle iPhone scrubber thumb dot
+                          val thumbR = if (isScrubbing) 6.5f * d else 3.5f * d
+                          canvas.drawCircle(fillRect.right, barY, thumbR, progressFillPaint)
+                      } else {
+                          // Live stream / unknown duration fallback
+                          seekHitRect.setEmpty()
+                          trackRect.set(padX, barY - 2f * d, right - 16f * d, barY + 2f * d)
+                          canvas.drawRoundRect(trackRect, 2f * d, 2f * d, progressTrackPaint)
+                          primaryBtnPaint.color = ev.accent
+                          canvas.drawCircle(padX + 5f * d, barY, 3.5f * d, primaryBtnPaint)
+                          timePaint.textAlign = Paint.Align.LEFT
+                          canvas.drawText("LIVE STREAM • ${mi?.appName ?: "Media"}", padX + 14f * d, barY + 3.5f * d, timePaint)
+                      }
+
+                      // Authentic Full-Width iOS Media Controls Row (Open | Prev | Play/Pause | Next | TWS Output)
+                      val ctrlTop = barY + 18f * d
+                      val ctrlBot = bottom - 12f * d
+                      val ctrlCy = (ctrlTop + ctrlBot) * 0.5f
+                      btnCount = 5
+                      val segW = usableW / 5f
+                      val acts = arrayOf("media_open", "media_prev", "media_toggle", "media_next", "media_tws")
+                      val icons = arrayOf("open", "prev", if (ev.isPlaying) "pause" else "play", "next", "tws")
+                      for (i in 0..4) {
+                          val bx = padX + i * segW
+                          btnRects[i].set(bx, ctrlTop, bx + segW, ctrlBot)
+                          btnActions[i] = acts[i]
+                          val iconColor = when (i) {
+                              0, 4 -> 0xFFA1A1AA.toInt()
+                              else -> Color.WHITE
+                          }
+                          drawMediaVectorIcon(canvas, icons[i], btnRects[i].centerX(), ctrlCy, iconColor)
+                      }
+                      return
+                  }
+
+                  // =========================================================================
+                  // EXPANDED 3-POD TWS BATTERY CARD (Full Horizontal Width)
+                  // =========================================================================
+                  if (ev.kind == EventKind.TWS && ev.twsBattery != null) {
+                      val tws = ev.twsBattery
+                      canvas.drawText(ellipsize("🎧 ${tws.deviceName}", titlePaint, usableW), padX, top + 46f * d, titlePaint)
+                      canvas.drawText(ellipsize(ev.subtitle, subPaint, usableW), padX, top + 63f * d, subPaint)
+
+                      val podTop = top + 74f * d
+                      val podBot = top + 122f * d
+                      val podW = (usableW - gap * 2f) / 3f
+
+                      val labels = arrayOf(
+                          if (tws.leftCharging) "Left ⚡" else "Left (L)",
+                          if (tws.rightCharging) "Right ⚡" else "Right (R)",
+                          if (tws.caseCharging) "Case ⚡" else "Case"
+                      )
+                      val pcts = intArrayOf(tws.leftPct, tws.rightPct, tws.casePct)
+
+                      for (i in 0..2) {
+                          val px = padX + i * (podW + gap)
+                          podRects[i].set(px, podTop, px + podW, podBot)
+                          canvas.drawRoundRect(podRects[i], 14f * d, 14f * d, podBgPaint)
+
+                          val podCx = podRects[i].centerX()
+                          canvas.drawText(labels[i], podCx, podTop + 15f * d, podLabelPaint)
+
+                          val pct = pcts[i]
+                          val pctStr = if (pct in 0..100) "$pct%" else "--"
+                          podPctPaint.color = batteryColor(pct)
+                          canvas.drawText(pctStr, podCx, podTop + 34f * d, podPctPaint)
+
+                          val barPad = 12f * d
+                          val barTop = podBot - 7.5f * d
+                          trackRect.set(px + barPad, barTop, px + podW - barPad, barTop + 3.5f * d)
+                          canvas.drawRoundRect(trackRect, 2f * d, 2f * d, progressTrackPaint)
+                          if (pct in 1..100) {
+                              val fw = (trackRect.width() * (pct / 100f)).coerceAtLeast(4f * d)
+                              fillRect.set(trackRect.left, barTop, trackRect.left + fw, barTop + 3.5f * d)
+                              progressFillPaint.color = batteryColor(pct)
+                              canvas.drawRoundRect(fillRect, 2f * d, 2f * d, progressFillPaint)
+                          }
+                      }
+
+                      val btnTop = top + 132f * d
+                      val btnBot = bottom - 12f * d
+                      btnCount = 2
+                      val bw = (usableW - gap) / 2f
+                      btnRects[0].set(padX, btnTop, padX + bw, btnBot)
+                      btnLabels[0] = "↻ Refresh L/R"
+                      btnActions[0] = "tws_refresh"
+                      btnRects[1].set(padX + bw + gap, btnTop, right - 16f * d, btnBot)
+                      btnLabels[1] = "✕ Hide"
+                      btnActions[1] = "dismiss"
+
+                      primaryBtnPaint.color = 0xFF0284C7.toInt()
+                      canvas.drawRoundRect(btnRects[0], 16f * d, 16f * d, primaryBtnPaint)
+                      canvas.drawText(btnLabels[0], btnRects[0].centerX(), btnRects[0].centerY() + 4f * d, btnTextPaint)
+                      canvas.drawRoundRect(btnRects[1], 16f * d, 16f * d, btnBgPaint)
+                      canvas.drawText(btnLabels[1], btnRects[1].centerX(), btnRects[1].centerY() + 4f * d, btnTextPaint)
+                      return
+                  }
+
+                  // =========================================================================
+                  // STANDARD FULL-WIDTH EXPANDED CARD (WhatsApp, Calls, OTP, Nav, Downloads)
+                  // =========================================================================
+                  var textStartX = padX
+                  val bmp = ev.iconBitmap
+                  if (bmp != null && !bmp.isRecycled) {
+                      artRect.set(padX, top + 34f * d, padX + 46f * d, top + 80f * d)
+                      drawRoundedBitmap(canvas, bmp, artRect, 13f * d)
+                      textStartX = artRect.right + 12f * d
+                  }
+
+                  val availTextW = ((right - 16f * d) - textStartX).coerceAtLeast(40f * d)
+                  val titleStr = ellipsize(ev.title.ifBlank { "${ev.left} ${ev.right}" }, titlePaint, availTextW)
+                  val subStr = ellipsize(ev.subtitle.ifBlank { ev.right }, subPaint, availTextW)
+
+                  canvas.drawText(titleStr, textStartX, top + 53f * d, titlePaint)
+                  canvas.drawText(subStr, textStartX, top + 73f * d, subPaint)
+
+                  if (ev.progressPct in 0..100) {
+                      val barTop = top + 89f * d
+                      trackRect.set(padX, barTop, right - 16f * d, barTop + 5.5f * d)
+                      canvas.drawRoundRect(trackRect, 3f * d, 3f * d, progressTrackPaint)
+                      val fillW = (trackRect.width() * (ev.progressPct / 100f)).coerceAtLeast(6f * d)
+                      fillRect.set(padX, barTop, padX + fillW, barTop + 5.5f * d)
+                      progressFillPaint.color = ev.accent
+                      canvas.drawRoundRect(fillRect, 3f * d, 3f * d, progressFillPaint)
+                  }
+
+                  val btnTop = top + 106f * d
+                  val btnBot = bottom - 14f * d
+
+                  when (ev.kind) {
+                      EventKind.OTP -> {
+                          btnCount = 2
+                          val bw1 = usableW * 0.66f
+                          btnRects[0].set(padX, btnTop, padX + bw1, btnBot)
+                          btnLabels[0] = "📋 Copy ${ev.clickCopyText ?: ""}"
+                          btnActions[0] = "copy_otp"
+                          btnRects[1].set(padX + bw1 + gap, btnTop, right - 16f * d, btnBot)
+                          btnLabels[1] = "Hide"
+                          btnActions[1] = "dismiss"
+                      }
+                      EventKind.SYSTEM -> {
+                          btnCount = 1
+                          btnRects[0].set(padX, btnTop, right - 16f * d, btnBot)
+                          btnLabels[0] = "Dismiss"
+                          btnActions[0] = "dismiss"
+                      }
+                      else -> {
+                          btnCount = 2
+                          val bw = (usableW - gap) / 2f
+                          btnRects[0].set(padX, btnTop, padX + bw, btnBot)
+                          btnLabels[0] = if (ev.kind == EventKind.CALL) "📞 Open Call" else "↗ Open App"
+                          btnActions[0] = "open_app"
+                          btnRects[1].set(padX + bw + gap, btnTop, right - 16f * d, btnBot)
+                          btnLabels[1] = "✕ Dismiss"
+                          btnActions[1] = "dismiss"
+                      }
+                  }
+
+                  for (i in 0 until btnCount) {
+                      val isPrimary = (i == 0 && ev.kind != EventKind.SYSTEM)
+                      primaryBtnPaint.color = ev.accent
+                      canvas.drawRoundRect(
+                          btnRects[i],
+                          17f * d,
+                          17f * d,
+                          if (isPrimary) primaryBtnPaint else btnBgPaint
+                      )
+                      canvas.drawText(btnLabels[i], btnRects[i].centerX(), btnRects[i].centerY() + 4f * d, btnTextPaint)
                   }
               }
           }
@@ -699,127 +2252,557 @@ jobs:
           import android.app.Notification
           import android.content.ComponentName
           import android.content.Context
+          import android.content.Intent
           import android.content.res.Configuration
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.drawable.Icon
+          import android.hardware.display.DisplayManager
+          import android.media.MediaMetadata
+          import android.media.session.MediaController
+          import android.media.session.MediaSession
           import android.media.session.MediaSessionManager
+          import android.media.session.PlaybackState
+          import android.os.SystemClock
           import android.service.notification.NotificationListenerService
           import android.service.notification.StatusBarNotification
+          import android.view.Display
+          import android.view.Surface
 
           class IslandDataBridge : NotificationListenerService() {
 
-              private val otpRegex = Regex("""(?i)(?:otp|code|pin|verification|upi)[^\d]{0,16}(\d{4,8})\b""")
+              private val otpRegex = Regex("""(?i)(?:otp|code|pin|verification|upi|passcode)[^\d]{0,18}(\d{4,8})\b""")
+              private val twsLeftRegex = Regex("""(?i)(?:^|[\s|,•(\[])(?:L|Left)\s*[:=\-]?\s*(\d{1,3})\s*%""")
+              private val twsRightRegex = Regex("""(?i)(?:^|[\s|,•(\[])(?:R|Right)\s*[:=\-]?\s*(\d{1,3})\s*%""")
+              private val twsCaseRegex = Regex("""(?i)(?:^|[\s|,•(\[])(?:C|Case|Box|Charging\s*Case)\s*[:=\-]?\s*(\d{1,3})\s*%""")
+
               private var msm: MediaSessionManager? = null
+              private val watchedControllers = LinkedHashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
+              private var primaryController: MediaController? = null
+
+              private data class AppBrandInfo(val name: String, val accent: Int, val icon: Bitmap?)
+              private val appBrandCache = HashMap<String, AppBrandInfo>()
+              private val mediaFallbackArt = HashMap<String, Bitmap>()
+              private val mediaFallbackTitle = HashMap<String, Pair<String, String>>()
 
               private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-                  val active = controllers?.firstOrNull()
-                  val title = active?.metadata?.description?.title?.toString()
-                  val artist = active?.metadata?.description?.subtitle?.toString().orEmpty()
-                  if (!title.isNullOrBlank()) {
-                      IslandBus.dispatch(
-                          IslandEvent(
-                              left = "🎵",
-                              right = title.take(10),
-                              accent = 0xFFF43F5E.toInt(),
-                              autoHideMs = 0L,
-                              expandedSub = if (artist.isNotBlank()) "$title — $artist" else title
-                          )
-                      )
-                  }
+                  syncAllControllers(controllers)
               }
 
               override fun onListenerConnected() {
                   super.onListenerConnected()
+                  IslandBus.isBridgeConnected = true
+
+                  IslandBus.onMediaAction = { cmd -> handleMediaCommand(cmd) }
+                  IslandBus.onMediaSeek = { posMs ->
+                      try { primaryController?.transportControls?.seekTo(posMs) } catch (_: Exception) {}
+                  }
+                  IslandBus.onDismissNotif = { key ->
+                      try { cancelNotification(key) } catch (_: Exception) {}
+                  }
+                  IslandBus.onScanNotifsForTws = { scanActiveNotificationsForTws() }
+
                   try {
                       msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
                       val comp = ComponentName(this, IslandDataBridge::class.java)
                       msm?.addOnActiveSessionsChangedListener(sessionListener, comp)
+                      syncAllControllers(msm?.getActiveSessions(comp))
+                  } catch (_: Exception) {}
+
+                  // Also scan currently active notifications for any media session tokens
+                  try {
+                      activeNotifications?.forEach { attachFromMediaNotification(it) }
                   } catch (_: Exception) {}
               }
 
               override fun onListenerDisconnected() {
+                  IslandBus.isBridgeConnected = false
+                  IslandBus.onMediaAction = null
+                  IslandBus.onMediaSeek = null
+                  IslandBus.onDismissNotif = null
+                  IslandBus.onScanNotifsForTws = null
+                  clearAllControllers()
                   try { msm?.removeOnActiveSessionsChangedListener(sessionListener) } catch (_: Exception) {}
                   super.onListenerDisconnected()
               }
 
+              private fun isLandscapeNow(): Boolean {
+                  try {
+                      val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                      val rot = dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                      if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) return true
+                  } catch (_: Exception) {}
+                  return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+              }
+
+              private fun clearAllControllers() {
+                  watchedControllers.values.forEach { (ctrl, cb) ->
+                      try { ctrl.unregisterCallback(cb) } catch (_: Exception) {}
+                  }
+                  watchedControllers.clear()
+                  primaryController = null
+              }
+
+              private fun syncAllControllers(controllers: List<MediaController>?) {
+                  val incoming = controllers.orEmpty()
+                  val incomingTokens = incoming.map { it.sessionToken }.toSet()
+
+                  // Remove stale controllers
+                  val iter = watchedControllers.entries.iterator()
+                  while (iter.hasNext()) {
+                      val entry = iter.next()
+                      if (entry.key !in incomingTokens) {
+                          try { entry.value.first.unregisterCallback(entry.value.second) } catch (_: Exception) {}
+                          iter.remove()
+                      }
+                  }
+
+                  // Watch EVERY active controller so switching from Spotify -> YouTube -> Chrome is caught instantly!
+                  for (ctrl in incoming) {
+                      watchController(ctrl)
+                  }
+                  selectAndEmitBestController()
+              }
+
+              private fun watchController(ctrl: MediaController) {
+                  val token = ctrl.sessionToken
+                  if (watchedControllers.containsKey(token)) return
+                  val cb = object : MediaController.Callback() {
+                      override fun onPlaybackStateChanged(state: PlaybackState?) {
+                          selectAndEmitBestController()
+                      }
+                      override fun onMetadataChanged(metadata: MediaMetadata?) {
+                          selectAndEmitBestController()
+                      }
+                      override fun onSessionDestroyed() {
+                          watchedControllers.remove(token)
+                          if (primaryController?.sessionToken == token) {
+                              primaryController = null
+                          }
+                          selectAndEmitBestController()
+                      }
+                  }
+                  try {
+                      ctrl.registerCallback(cb)
+                      watchedControllers[token] = Pair(ctrl, cb)
+                  } catch (_: Exception) {}
+              }
+
+              @Suppress("DEPRECATION")
+              private fun attachFromMediaNotification(sbn: StatusBarNotification) {
+                  val notif = sbn.notification ?: return
+                  val extras = notif.extras ?: return
+                  val token = extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION) ?: return
+
+                  val t = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
+                  val sub = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+                  if (t.isNotBlank()) {
+                      mediaFallbackTitle[sbn.packageName] = Pair(t, sub)
+                  }
+                  loadTinyIcon(notif.getLargeIcon(), 96)?.let { bmp ->
+                      mediaFallbackArt[sbn.packageName] = bmp
+                  }
+
+                  if (!watchedControllers.containsKey(token)) {
+                      try {
+                          val ctrl = MediaController(this, token)
+                          watchController(ctrl)
+                      } catch (_: Exception) {}
+                  }
+                  selectAndEmitBestController()
+              }
+
+              private fun selectAndEmitBestController() {
+                  val all = watchedControllers.values.map { it.first }
+                  if (all.isEmpty()) {
+                      primaryController = null
+                      IslandBus.removeOngoing("music")
+                      return
+                  }
+                  // Prioritize actively playing / buffering controller first, then paused
+                  val playing = all.firstOrNull {
+                      val s = it.playbackState?.state
+                      s == PlaybackState.STATE_PLAYING || s == PlaybackState.STATE_BUFFERING
+                  }
+                  val paused = all.firstOrNull {
+                      it.playbackState?.state == PlaybackState.STATE_PAUSED
+                  }
+                  val chosen = playing ?: paused
+                  primaryController = chosen
+                  emitMediaUpdate(chosen)
+              }
+
+              private fun resolveAppBrand(pkg: String): AppBrandInfo {
+                  appBrandCache[pkg]?.let { return it }
+
+                  val (knownName, knownAccent) = when {
+                      pkg.contains("spotify") -> "Spotify" to 0xFF1DB954.toInt()
+                      pkg == "com.google.android.apps.youtube.music" -> "YT Music" to 0xFFFF0033.toInt()
+                      pkg.contains("youtube") || pkg.contains("revanced") -> "YouTube" to 0xFFFF0033.toInt()
+                      pkg.contains("jiobeats") || pkg.contains("saavn") -> "JioSaavn" to 0xFF2BC5B4.toInt()
+                      pkg.contains("bsbportal") || pkg.contains("wynk") -> "Wynk" to 0xFFFF2D55.toInt()
+                      pkg.contains("gaana") -> "Gaana" to 0xFFE72C30.toInt()
+                      pkg.contains("amazon.mp3") -> "Amazon Music" to 0xFF00A8E1.toInt()
+                      pkg.contains("apple.android.music") -> "Apple Music" to 0xFFFA243C.toInt()
+                      pkg.contains("soundcloud") -> "SoundCloud" to 0xFFFF5500.toInt()
+                      pkg.contains("instagram") -> "Instagram" to 0xFFE1306C.toInt()
+                      pkg.contains("chrome") -> "Chrome" to 0xFF38BDF8.toInt()
+                      pkg.contains("brave") -> "Brave" to 0xFFFB542B.toInt()
+                      pkg.contains("firefox") -> "Firefox" to 0xFFFF7139.toInt()
+                      pkg.contains("vlc") -> "VLC" to 0xFFFF8800.toInt()
+                      pkg.contains("mxtech") -> "MX Player" to 0xFF38BDF8.toInt()
+                      pkg.contains("bbkmusic") || pkg.contains("vivo.music") -> "iMusic" to 0xFF6366F1.toInt()
+                      pkg.contains("whatsapp") -> "WhatsApp" to 0xFF25D366.toInt()
+                      pkg.contains("telegram") -> "Telegram" to 0xFF26A5E4.toInt()
+                      pkg.contains("netflix") -> "Netflix" to 0xFFE50914.toInt()
+                      else -> null to 0xFFF43F5E.toInt()
+                  }
+
+                  val resolvedName = knownName ?: try {
+                      val ai = packageManager.getApplicationInfo(pkg, 0)
+                      packageManager.getApplicationLabel(ai)?.toString()?.takeIf { it.isNotBlank() }
+                  } catch (_: Exception) {
+                      null
+                  } ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+
+                  val iconBmp = try {
+                      val dr = packageManager.getApplicationIcon(pkg)
+                      val bmp = Bitmap.createBitmap(36, 36, Bitmap.Config.ARGB_8888)
+                      val c = Canvas(bmp)
+                      dr.setBounds(0, 0, 36, 36)
+                      dr.draw(c)
+                      bmp
+                  } catch (_: Exception) {
+                      null
+                  }
+
+                  val info = AppBrandInfo(resolvedName, knownAccent, iconBmp)
+                  appBrandCache[pkg] = info
+                  return info
+              }
+
+              private fun emitMediaUpdate(ctrl: MediaController?) {
+                  if (ctrl == null) {
+                      IslandBus.removeOngoing("music")
+                      return
+                  }
+                  val pState = ctrl.playbackState
+                  val stateCode = pState?.state ?: PlaybackState.STATE_NONE
+                  val isPlaying = stateCode == PlaybackState.STATE_PLAYING ||
+                      stateCode == PlaybackState.STATE_BUFFERING
+                  val isPaused = stateCode == PlaybackState.STATE_PAUSED
+
+                  if (!isPlaying && !isPaused) {
+                      IslandBus.removeOngoing("music")
+                      return
+                  }
+
+                  val pkg = ctrl.packageName.orEmpty()
+                  val brand = resolveAppBrand(pkg)
+                  val meta = ctrl.metadata
+                  val fallbackPair = mediaFallbackTitle[pkg]
+
+                  val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+                      ?: meta?.description?.title?.toString()?.takeIf { it.isNotBlank() }
+                      ?: fallbackPair?.first?.takeIf { it.isNotBlank() }
+                      ?: "${brand.name} Playing"
+
+                  val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+                      ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.takeIf { it.isNotBlank() }
+                      ?: meta?.description?.subtitle?.toString()?.takeIf { it.isNotBlank() }
+                      ?: fallbackPair?.second?.takeIf { it.isNotBlank() }
+                      ?: brand.name
+
+                  val durationMs = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+                  val basePosMs = (pState?.position ?: 0L).coerceAtLeast(0L)
+                  val speed = (pState?.playbackSpeed ?: if (isPlaying) 1f else 0f).let {
+                      if (it <= 0f && isPlaying) 1f else it
+                  }
+                  val updateTime = (pState?.lastPositionUpdateTime ?: 0L).let {
+                      if (it > 0L) it else SystemClock.elapsedRealtime()
+                  }
+
+                  val rawArt = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                      ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                      ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                  val artBmp = rawArt?.let { downscaleArt(it, 96) } ?: mediaFallbackArt[pkg] ?: brand.icon
+
+                  val pct = if (durationMs > 0L) ((basePosMs * 100L) / durationMs).toInt().coerceIn(0, 100) else -1
+
+                  IslandBus.dispatch(
+                      IslandEvent(
+                          id = "music",
+                          kind = EventKind.MUSIC,
+                          left = brand.name,
+                          right = title.take(12),
+                          accent = brand.accent,
+                          title = title,
+                          subtitle = artist,
+                          isOngoing = isPlaying,
+                          autoHideMs = if (isPlaying) 0L else 12000L,
+                          contentIntent = ctrl.sessionActivity,
+                          iconBitmap = artBmp,
+                          isPlaying = isPlaying,
+                          progressPct = pct,
+                          mediaInfo = MediaPlaybackInfo(
+                              appName = brand.name,
+                              packageName = pkg,
+                              durationMs = durationMs,
+                              basePositionMs = basePosMs,
+                              lastUpdateRealtimeMs = updateTime,
+                              playbackSpeed = speed,
+                              isPlaying = isPlaying,
+                              appIcon = brand.icon
+                          )
+                      )
+                  )
+              }
+
+              private fun handleMediaCommand(cmd: String) {
+                  val ctrl = primaryController ?: return
+                  try {
+                      when (cmd) {
+                          "prev" -> ctrl.transportControls.skipToPrevious()
+                          "next" -> ctrl.transportControls.skipToNext()
+                          "toggle" -> {
+                              val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+                              if (playing) ctrl.transportControls.pause() else ctrl.transportControls.play()
+                          }
+                          "open" -> {
+                              val launch = packageManager.getLaunchIntentForPackage(ctrl.packageName)
+                              if (launch != null) {
+                                  launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  startActivity(launch)
+                              }
+                          }
+                      }
+                  } catch (_: Exception) {}
+              }
+
+              private fun scanActiveNotificationsForTws(): TwsBatteryInfo? {
+                  val list = try { activeNotifications } catch (_: Exception) { null } ?: return null
+                  for (sbn in list) {
+                      val extras = sbn.notification?.extras ?: continue
+                      val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+                      val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+                      val short = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                      val parsed = parseTwsFromNotification(title, big.ifBlank { short })
+                      if (parsed != null) return parsed
+                  }
+                  return null
+              }
+
+              private fun parseTwsFromNotification(title: String, text: String): TwsBatteryInfo? {
+                  val combined = "$title $text"
+                  val lMatch = twsLeftRegex.find(combined)
+                  val rMatch = twsRightRegex.find(combined)
+                  if (lMatch == null || rMatch == null) return null
+
+                  val leftPct = lMatch.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 } ?: return null
+                  val rightPct = rMatch.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 } ?: return null
+                  val casePct = twsCaseRegex.find(combined)
+                      ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 0..100 } ?: -1
+
+                  val devName = title.ifBlank { "TWS Earbuds" }
+                      .replace(Regex("""(?i)\b(?:battery|connected|left|right)\b.*"""), "")
+                      .trim()
+                      .ifBlank { "TWS Earbuds" }
+
+                  return TwsBatteryInfo(
+                      deviceName = devName,
+                      leftPct = leftPct,
+                      rightPct = rightPct,
+                      casePct = casePct,
+                      isIndividual = true,
+                      source = "Companion / Fast Pair"
+                  )
+              }
+
               override fun onNotificationPosted(sbn: StatusBarNotification?) {
                   if (sbn == null || sbn.packageName == packageName) return
-                  if (IslandPrefs.isAutoHideLandscape(this) &&
-                      resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-                  ) return
+                  val notif = sbn.notification ?: return
+                  val extras = notif.extras ?: return
 
-                  val extras = sbn.notification.extras
-                  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-                  val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                  // Always attach media sessions even if posted in landscape so playback is ready in portrait
+                  if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+                      attachFromMediaNotification(sbn)
+                      return
+                  }
+
+                  if (IslandPrefs.isAutoHideLandscape(this) && isLandscapeNow()) return
+                  if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+                  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
+                  val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim()
+                  val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+                  val text = bigText.ifBlank { shortText }
                   if (title.isBlank() && text.isBlank()) return
 
-                  // 1. One-Tap Bank / UPI OTP Pill
-                  val otpMatch = otpRegex.find("$title $text")
-                  if (otpMatch != null) {
-                      val code = otpMatch.groupValues[1]
+                  // 0. Individual TWS L/R/Case Battery Notifications
+                  val twsInfo = parseTwsFromNotification(title, text)
+                  if (twsInfo != null) {
+                      val prev = IslandBus.lastTwsInfo
+                      val changed = prev == null ||
+                          prev.leftPct != twsInfo.leftPct ||
+                          prev.rightPct != twsInfo.rightPct ||
+                          prev.casePct != twsInfo.casePct
+                      IslandBus.lastTwsInfo = twsInfo
+                      if (changed) {
+                          IslandBus.dispatch(twsInfo.toIslandEvent(autoHideMs = 6000L))
+                      }
+                      return
+                  }
+
+                  // 1. Incoming / Ongoing Phone Calls
+                  if (notif.category == Notification.CATEGORY_CALL) {
                       IslandBus.dispatch(
                           IslandEvent(
-                              left = "🔐 OTP",
-                              right = code,
-                              accent = 0xFF34D399.toInt(),
-                              autoHideMs = 9500L,
-                              clickCopyText = code,
-                              expandedSub = "Tap island to copy OTP $code"
+                              id = "call_${sbn.key}",
+                              kind = EventKind.CALL,
+                              left = "📞 Call",
+                              right = title.take(10).ifBlank { "Active" },
+                              accent = 0xFF22C55E.toInt(),
+                              title = title.ifBlank { "Phone Call" },
+                              subtitle = text.ifBlank { "Tap Open Call to answer or manage" },
+                              isOngoing = sbn.isOngoing,
+                              autoHideMs = if (sbn.isOngoing) 0L else 10000L,
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key,
+                              iconBitmap = loadTinyIcon(notif.getLargeIcon(), 64)
                           )
                       )
                       return
                   }
 
-                  // 2. Live Download Progress Pill
+                  // 2. One-Tap Bank / UPI / SMS OTP Pill
+                  val otpMatch = otpRegex.find("$title $text")
+                  if (otpMatch != null) {
+                      val code = otpMatch.groupValues[1]
+                      IslandBus.dispatch(
+                          IslandEvent(
+                              id = "otp_$code",
+                              kind = EventKind.OTP,
+                              left = "🔐 OTP",
+                              right = code,
+                              accent = 0xFF34D399.toInt(),
+                              title = title.ifBlank { "Verification OTP" },
+                              subtitle = "Tap pill once to copy $code",
+                              isOngoing = false,
+                              autoHideMs = 12000L,
+                              clickCopyText = code,
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key
+                          )
+                      )
+                      return
+                  }
+
+                  // 3. Live Download Progress Pill
                   val max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
                   val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
                   if (max > 0 && progress in 1..max) {
                       val pct = (progress * 100) / max
                       IslandBus.dispatch(
                           IslandEvent(
+                              id = "dl_${sbn.packageName}",
+                              kind = EventKind.DOWNLOAD,
                               left = "⬇️",
                               right = "$pct%",
                               accent = 0xFFA78BFA.toInt(),
-                              autoHideMs = if (pct >= 100) 2500L else 0L,
-                              expandedSub = "Downloading: ${title.take(26)} ($pct%)"
+                              title = title.ifBlank { "Downloading..." },
+                              subtitle = text.ifBlank { "$pct% complete" },
+                              isOngoing = pct < 100,
+                              autoHideMs = if (pct >= 100) 3000L else 0L,
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key,
+                              progressPct = pct
                           )
                       )
                       return
                   }
 
-                  // 3. Google Maps Turn-by-Turn Navigation Wings
+                  // 4. Google Maps Turn-by-Turn Navigation Wings
                   if (sbn.packageName == "com.google.android.apps.maps" && sbn.isOngoing) {
-                      val dist = title.take(8).ifEmpty { "Nav" }
-                      val eta = text.take(8).ifEmpty { "ETA" }
+                      val dist = title.take(9).ifEmpty { "Nav" }
+                      val eta = text.take(9).ifEmpty { "ETA" }
                       IslandBus.dispatch(
                           IslandEvent(
+                              id = "nav",
+                              kind = EventKind.NAV,
                               left = "↱ $dist",
                               right = eta,
                               accent = 0xFF38BDF8.toInt(),
+                              title = title.ifBlank { "Google Maps Navigation" },
+                              subtitle = text,
+                              isOngoing = true,
                               autoHideMs = 0L,
-                              expandedSub = "$title • $text"
+                              contentIntent = notif.contentIntent,
+                              notifKey = sbn.key
                           )
                       )
                       return
                   }
 
-                  // 4. WhatsApp / Chat / General Notifications (Skip persistent system noise)
-                  if (!sbn.isOngoing) {
-                      val sender = title.take(10).ifEmpty { "Alert" }
-                      val snippet = text.take(11).ifEmpty { "New" }
-                      IslandBus.dispatch(
-                          IslandEvent(
-                              left = "💬 $sender",
-                              right = snippet,
-                              accent = 0xFF34D399.toInt(),
-                              autoHideMs = 4500L,
-                              expandedSub = "$title: $text"
-                          )
+                  if (sbn.isOngoing || notif.category == Notification.CATEGORY_TRANSPORT) return
+
+                  // 5. WhatsApp, Instagram, SMS, Gmail & All Real App Notifications
+                  val brand = resolveAppBrand(sbn.packageName)
+                  val sender = title.take(11).ifEmpty { brand.name }
+                  val snippet = text.take(11).ifEmpty { "New" }
+                  IslandBus.dispatch(
+                      IslandEvent(
+                          id = "notif_${sbn.key}",
+                          kind = EventKind.NOTIFICATION,
+                          left = "💬 $sender",
+                          right = snippet,
+                          accent = brand.accent,
+                          title = title.ifBlank { brand.name },
+                          subtitle = text,
+                          isOngoing = false,
+                          autoHideMs = 5500L,
+                          contentIntent = notif.contentIntent,
+                          notifKey = sbn.key,
+                          iconBitmap = loadTinyIcon(notif.getLargeIcon(), 64) ?: brand.icon
                       )
-                  }
+                  )
               }
 
               override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-                  if (sbn?.packageName == "com.google.android.apps.maps") {
-                      IslandBus.dismiss()
+                  if (sbn == null) return
+                  when {
+                      sbn.packageName == "com.google.android.apps.maps" -> IslandBus.removeOngoing("nav")
+                      sbn.notification?.category == Notification.CATEGORY_CALL -> IslandBus.removeOngoing("call_${sbn.key}")
+                      else -> IslandBus.removeOngoing("dl_${sbn.packageName}")
+                  }
+              }
+
+              private fun downscaleArt(src: Bitmap, sizePx: Int): Bitmap? {
+                  return try {
+                      val scaled = Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
+                      if (scaled.config != Bitmap.Config.RGB_565) {
+                          scaled.copy(Bitmap.Config.RGB_565, false).also {
+                              if (scaled != src) scaled.recycle()
+                          }
+                      } else {
+                          scaled
+                      }
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              private fun loadTinyIcon(icon: Icon?, sizePx: Int): Bitmap? {
+                  if (icon == null) return null
+                  return try {
+                      val drawable = icon.loadDrawable(this) ?: return null
+                      val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565)
+                      val c = Canvas(bmp)
+                      c.drawColor(0xFF18181B.toInt())
+                      drawable.setBounds(0, 0, sizePx, sizePx)
+                      drawable.draw(c)
+                      bmp
+                  } catch (_: Exception) {
+                      null
                   }
               }
           }
@@ -828,6 +2811,7 @@ jobs:
           cat << 'EOF_MAIN' > app/src/main/java/com/y16/teardropisland/MainActivity.kt
           package com.y16.teardropisland
 
+          import android.Manifest
           import android.app.Activity
           import android.content.ComponentName
           import android.content.Intent
@@ -835,7 +2819,9 @@ jobs:
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
           import android.net.Uri
+          import android.os.Build
           import android.os.Bundle
+          import android.os.SystemClock
           import android.provider.Settings
           import android.text.TextUtils
           import android.view.Gravity
@@ -845,6 +2831,8 @@ jobs:
 
               private lateinit var statusA11y: TextView
               private lateinit var statusNotif: TextView
+              private lateinit var statusBt: TextView
+              private lateinit var statusLiveLog: TextView
               private lateinit var widthLabel: TextView
               private var testStep = 0
 
@@ -857,43 +2845,75 @@ jobs:
 
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(dp(20), dp(42), dp(20), dp(32))
+                      setPadding(dp(20), dp(42), dp(20), dp(36))
                   }
 
                   root.addView(TextView(this).apply {
-                      text = "Y16 Teardrop Island"
-                      textSize = 24f
+                      text = "Y16 Dynamic Island v3.0"
+                      textSize = 23f
                       typeface = Typeface.DEFAULT_BOLD
                       setTextColor(Color.WHITE)
                   })
 
                   root.addView(TextView(this).apply {
-                      text = "Android 12 / Funtouch OS 12 • Ultra-Lite (<10 MB RAM)"
-                      textSize = 12.5f
+                      text = "iPhone Edition • Full-Width • Live Scrubber • True Landscape Hide"
+                      textSize = 11.5f
                       setTextColor(0xFF34D399.toInt())
-                      setPadding(0, dp(4), 0, dp(18))
+                      setPadding(0, dp(4), 0, dp(16))
                   })
 
                   statusA11y = makeStatusRow()
                   statusNotif = makeStatusRow()
+                  statusBt = makeStatusRow()
+                  statusLiveLog = makeStatusRow().apply {
+                      textSize = 11.5f
+                      typeface = Typeface.DEFAULT
+                      setTextColor(0xFFA1A1AA.toInt())
+                  }
                   root.addView(statusA11y)
                   root.addView(statusNotif)
+                  root.addView(statusBt)
+                  root.addView(statusLiveLog)
 
                   root.addView(makeActionButton("1. Enable Teardrop Overlay (Accessibility)", 0xFF4F46E5.toInt()) {
                       startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                   })
 
-                  root.addView(makeActionButton("2. Enable Notification Access (OTP, Maps, Music)", 0xFF0284C7.toInt()) {
+                  root.addView(makeActionButton("2. Enable Notification Access (Music, Apps, OTP)", 0xFF0284C7.toInt()) {
                       startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                   })
 
-                  root.addView(makeActionButton("3. Vivo Battery Settings (Allow Background)", 0xFF27272A.toInt()) {
+                  root.addView(makeActionButton("3. Allow Nearby Devices (TWS Left & Right Battery)", 0xFF0891B2.toInt()) {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          requestPermissions(
+                              arrayOf(
+                                  Manifest.permission.BLUETOOTH_CONNECT,
+                                  Manifest.permission.BLUETOOTH_SCAN
+                              ),
+                              101
+                          )
+                      } else {
+                          Toast.makeText(this, "Bluetooth already enabled on your Android version!", Toast.LENGTH_SHORT).show()
+                      }
+                  })
+
+                  root.addView(makeActionButton("🎧 Check TWS Battery Now (Left & Right)", 0xFF0D9488.toInt()) {
+                      if (!isAccessibilityEnabled()) {
+                          Toast.makeText(this, "Enable Step 1 (Accessibility) first!", Toast.LENGTH_SHORT).show()
+                      } else if (!TwsBatteryReader.hasConnectPermission(this)) {
+                          Toast.makeText(this, "Tap Step 3 to allow Nearby Devices first!", Toast.LENGTH_SHORT).show()
+                      } else {
+                          IslandBus.requestTwsCheck(userTriggered = true)
+                      }
+                  })
+
+                  root.addView(makeActionButton("4. Vivo Battery Settings (Allow Background)", 0xFF27272A.toInt()) {
                       startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                           data = Uri.parse("package:$packageName")
                       })
                   })
 
-                  root.addView(makeActionButton("✨ Test Island Around Your Notch Now", 0xFF059669.toInt()) {
+                  root.addView(makeActionButton("✨ Preview iPhone Island (Music, TWS L/R, OTP)", 0xFF059669.toInt()) {
                       if (!isAccessibilityEnabled()) {
                           Toast.makeText(this, "Enable Step 1 (Accessibility) first!", Toast.LENGTH_SHORT).show()
                       } else {
@@ -901,7 +2921,7 @@ jobs:
                       }
                   })
 
-                  // Calibration & Quick Utility Card
+                  // Style, Calibration & Quick Utility Card
                   val card = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -911,6 +2931,45 @@ jobs:
                           LinearLayout.LayoutParams.WRAP_CONTENT
                       ).apply { topMargin = dp(16) }
                   }
+
+                  card.addView(TextView(this).apply {
+                      text = "Island Geometry Style:"
+                      textSize = 13f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(Color.WHITE)
+                      setPadding(0, 0, 0, dp(8))
+                  })
+
+                  val styleRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setPadding(0, 0, 0, dp(14))
+                  }
+                  val isFloat = IslandPrefs.isFloatingStyle(this)
+                  styleRow.addView(Button(this).apply {
+                      text = "💧 Teardrop Merge"
+                      textSize = 12f
+                      isAllCaps = false
+                      setTextColor(Color.WHITE)
+                      background = roundedBg(if (!isFloat) 0xFF4F46E5.toInt() else 0xFF27272A.toInt(), 12)
+                      layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) }
+                      setOnClickListener {
+                          IslandPrefs.setFloatingStyle(this@MainActivity, false)
+                          recreate()
+                      }
+                  })
+                  styleRow.addView(Button(this).apply {
+                      text = "🍎 iPhone Floating"
+                      textSize = 12f
+                      isAllCaps = false
+                      setTextColor(Color.WHITE)
+                      background = roundedBg(if (isFloat) 0xFF4F46E5.toInt() else 0xFF27272A.toInt(), 12)
+                      layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                      setOnClickListener {
+                          IslandPrefs.setFloatingStyle(this@MainActivity, true)
+                          recreate()
+                      }
+                  })
+                  card.addView(styleRow)
 
                   val savedW = IslandPrefs.getIdleWidthDp(this)
                   widthLabel = TextView(this).apply {
@@ -950,6 +3009,7 @@ jobs:
                       lpRow.addView(Button(this).apply {
                           text = label
                           textSize = 12f
+                          isAllCaps = false
                           setTextColor(Color.WHITE)
                           background = roundedBg(
                               if (IslandPrefs.getLongPressAction(this@MainActivity) == key) 0xFF4F46E5.toInt() else 0xFF27272A.toInt(),
@@ -968,11 +3028,22 @@ jobs:
                   card.addView(lpRow)
 
                   card.addView(Switch(this).apply {
-                      text = "Smart Auto-Hide in Landscape / Games"
-                      textSize = 13f
+                      text = "Always-On Notch Hold (Torch/Snap even when idle)"
+                      textSize = 12.5f
+                      setTextColor(0xFFE4E4E7.toInt())
+                      isChecked = IslandPrefs.isAlwaysNotchTouch(this@MainActivity)
+                      setPadding(0, dp(14), 0, dp(4))
+                      setOnCheckedChangeListener { _, checked ->
+                          IslandPrefs.setAlwaysNotchTouch(this@MainActivity, checked)
+                      }
+                  })
+
+                  card.addView(Switch(this).apply {
+                      text = "Auto-Hide in Landscape / Fullscreen Videos & Games"
+                      textSize = 12.5f
                       setTextColor(0xFFE4E4E7.toInt())
                       isChecked = IslandPrefs.isAutoHideLandscape(this@MainActivity)
-                      setPadding(0, dp(14), 0, 0)
+                      setPadding(0, dp(10), 0, 0)
                       setOnCheckedChangeListener { _, checked ->
                           IslandPrefs.setAutoHideLandscape(this@MainActivity, checked)
                       }
@@ -985,20 +3056,96 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
+                  refreshStatusRows()
+              }
+
+              override fun onRequestPermissionsResult(
+                  requestCode: Int,
+                  permissions: Array<out String>,
+                  grantResults: IntArray
+              ) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  refreshStatusRows()
+              }
+
+              private fun refreshStatusRows() {
                   val a11yOk = isAccessibilityEnabled()
-                  val notifOk = isNotificationAccessEnabled()
+                  val notifPermOk = isNotificationAccessEnabled()
+                  val bridgeLive = IslandBus.isBridgeConnected
+                  val btOk = TwsBatteryReader.hasConnectPermission(this) && TwsBatteryReader.hasScanPermission(this)
+
                   statusA11y.text = if (a11yOk) "✅ Teardrop Overlay: ACTIVE" else "❌ Teardrop Overlay: OFF (Tap Step 1)"
                   statusA11y.setTextColor(if (a11yOk) 0xFF34D399.toInt() else 0xFFF87171.toInt())
-                  statusNotif.text = if (notifOk) "✅ Notification Bridge: ACTIVE" else "❌ Notification Bridge: OFF (Tap Step 2)"
-                  statusNotif.setTextColor(if (notifOk) 0xFF34D399.toInt() else 0xFFFBBF24.toInt())
+
+                  statusNotif.text = when {
+                      notifPermOk && bridgeLive -> "✅ Live Bridge (All Media Apps / OTP): CONNECTED"
+                      notifPermOk -> "⚠️ Notification Access ON — toggle Step 2 OFF & ON once"
+                      else -> "❌ Live Bridge: OFF (Tap Step 2)"
+                  }
+                  statusNotif.setTextColor(
+                      when {
+                          notifPermOk && bridgeLive -> 0xFF34D399.toInt()
+                          notifPermOk -> 0xFFFBBF24.toInt()
+                          else -> 0xFFF87171.toInt()
+                      }
+                  )
+
+                  statusBt.text = if (btOk) {
+                      "✅ TWS Battery (Nearby Devices): READY"
+                  } else {
+                      "❌ TWS Battery: OFF (Tap Step 3 to allow Nearby Devices)"
+                  }
+                  statusBt.setTextColor(if (btOk) 0xFF34D399.toInt() else 0xFFF87171.toInt())
+
+                  val twsSummary = IslandBus.lastTwsInfo?.let {
+                      val l = if (it.leftPct >= 0) "L:${it.leftPct}%" else "L:--"
+                      val r = if (it.rightPct >= 0) "R:${it.rightPct}%" else "R:--"
+                      val c = if (it.casePct >= 0) " Case:${it.casePct}%" else ""
+                      "TWS: ${it.deviceName} ($l $r$c)"
+                  }
+                  statusLiveLog.text = twsSummary ?: "Last event: ${IslandBus.lastEventSummary}"
               }
 
               private fun fireSampleEvent() {
+                  val sampleMusic = IslandEvent(
+                      id = "test_music",
+                      kind = EventKind.MUSIC,
+                      left = "Spotify",
+                      right = "Blinding Lights",
+                      accent = 0xFF1DB954.toInt(),
+                      title = "Blinding Lights",
+                      subtitle = "The Weeknd",
+                      isOngoing = false,
+                      autoHideMs = 15000L,
+                      isPlaying = true,
+                      progressPct = 35,
+                      mediaInfo = MediaPlaybackInfo(
+                          appName = "Spotify",
+                          packageName = "com.spotify.music",
+                          durationMs = 200000L,
+                          basePositionMs = 70000L,
+                          lastUpdateRealtimeMs = SystemClock.elapsedRealtime(),
+                          playbackSpeed = 1f,
+                          isPlaying = true
+                      )
+                  )
+
+                  val sampleTws = TwsBatteryInfo(
+                      deviceName = "Vivo TWS Earbuds",
+                      leftPct = 92,
+                      rightPct = 86,
+                      casePct = 74,
+                      leftCharging = false,
+                      rightCharging = false,
+                      caseCharging = true,
+                      isIndividual = true,
+                      source = "Preview Sample"
+                  ).toIslandEvent(autoHideMs = 8000L)
+
                   val samples = listOf(
-                      IslandEvent("🔐 OTP", "482910", 0xFF34D399.toInt(), 8000L, "482910", "Tap island once to copy OTP!"),
-                      IslandEvent("🎵 Music", "Midnight", 0xFFF43F5E.toInt(), 7000L, null, "Midnight Halo — Funtouch Lo-Fi"),
-                      IslandEvent("↱ 200m", "12 min", 0xFF38BDF8.toInt(), 7000L, null, "Keep right toward Eastern Express Hwy"),
-                      IslandEvent("⚡ 18W", "85%", 0xFF34D399.toInt(), 6000L, null, "Vivo 18W FlashCharge • 5000mAh")
+                      sampleMusic,
+                      sampleTws,
+                      IslandEvent("test_otp", EventKind.OTP, "🔐 OTP", "482910", 0xFF34D399.toInt(), "HDFC Bank UPI", "Tap pill once to copy OTP", false, 8000L, "482910")
                   )
                   IslandBus.dispatch(samples[testStep % samples.size])
                   testStep++
@@ -1027,7 +3174,7 @@ jobs:
               }
 
               private fun makeStatusRow(): TextView = TextView(this).apply {
-                  textSize = 13f
+                  textSize = 12.5f
                   typeface = Typeface.DEFAULT_BOLD
                   setPadding(dp(12), dp(8), dp(12), dp(8))
                   background = roundedBg(0xFF141724.toInt(), 12)
@@ -1040,7 +3187,7 @@ jobs:
               private fun makeActionButton(label: String, bgColor: Int, onClick: () -> Unit): Button =
                   Button(this).apply {
                       text = label
-                      textSize = 13.5f
+                      textSize = 13f
                       isAllCaps = false
                       typeface = Typeface.DEFAULT_BOLD
                       setTextColor(Color.WHITE)
